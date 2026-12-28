@@ -6,3 +6,18 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+anyhow.workspace = true
+clap = { version = "4.6.10", features = ["derive", "env"] }
+getrandom = "0.4.4"
+tokio.workspace = true
+torboard-core.workspace = true
+torboard-engine.workspace = true
+torboard-net.workspace = true
+torboard-store.workspace = true
+torboard-torrent.workspace = true
+tracing.workspace = true
+tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
+
+[[bin]]
+name = "torboard"
+path = "src/main.rs"

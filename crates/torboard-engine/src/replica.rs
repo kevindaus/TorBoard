@@ -75,6 +75,8 @@ pub struct Replica {
     recent_at: u64,
     segments: BTreeSet<String>,
     sealed: HashSet<RecordId>,
+    /// Records turned down, so that they are not fetched again on every sync.
+    skipped: HashSet<RecordId>,
 }
 
 impl Replica {
@@ -116,6 +118,7 @@ impl Replica {
             recent_at: 0,
             segments: BTreeSet::new(),
             sealed: HashSet::new(),
+            skipped: HashSet::new(),
         };
         replica.refresh(Time::now())?;
         Ok(replica)
@@ -133,7 +136,11 @@ impl Replica {
     }
 
     fn refresh_locked(&mut self, _: &Lock, now: Time) -> Result<Vec<Arc<Record>>> {
-        self.settings = self.folder.load("settings.json")?;
+        let settings = self.folder.load("settings.json")?;
+        if self.settings != settings {
+            self.settings = settings;
+            self.skipped.clear();
+        }
         let mut added = Vec::new();
         for name in self.folder.segments()? {
             if self.segments.contains(&name) {
@@ -170,7 +177,10 @@ impl Replica {
         let refusing = self.refusing();
         for line in lines {
             match Record::parse(line) {
-                Ok(record) if refusing.contains_key(&record.author()) => refused += 1,
+                Ok(record) if refusing.contains_key(&record.author()) => {
+                    refused += 1;
+                    self.skipped.insert(record.id);
+                }
                 Ok(record) => good.push(record),
                 Err(error) => bad.push(error),
             }
@@ -312,6 +322,11 @@ impl Replica {
             offered.extend(records.filter(|r| !only_lists || r.header.kind == Kind::Blocklist).map(|r| r.order()));
         }
         offered
+    }
+
+    /// Leaves out records already held or turned down.
+    pub fn wanted(&self, ids: Vec<RecordId>) -> Vec<RecordId> {
+        ids.into_iter().filter(|id| !self.community.knows(id) && !self.skipped.contains(id)).collect()
     }
 
     /// Whether a record that just arrived may be passed on right away.

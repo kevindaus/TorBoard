@@ -6,4 +6,10 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-librqbit = { version = "9.1.0", default-features = false }
+anyhow.workspace = true
+futures = "0.3.34"
+librqbit = { version = "9.1.0", default-features = false, features = ["rust-tls"] }
+tokio.workspace = true
+
+[dev-dependencies]
+tempfile = "3.27.0"

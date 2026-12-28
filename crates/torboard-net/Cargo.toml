@@ -6,4 +6,9 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+anyhow.workspace = true
+futures = "0.3.34"
 libp2p = { version = "0.57.1", features = ["tokio", "quic", "tcp", "noise", "yamux", "gossipsub", "kad", "relay", "dcutr", "identify", "mdns", "request-response", "macros", "json", "ed25519"] }
+tokio.workspace = true
+torboard-core.workspace = true
+tracing.workspace = true
