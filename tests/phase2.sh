@@ -3,6 +3,8 @@
 # from Linux network namespaces. Needs Linux, root, iproute2 and iptables.
 #
 #   cargo build && sudo tests/phase2.sh
+#   cargo build && sudo STRICT=1 tests/phase2.sh    routers that give every
+#       connection a new port, where only relayed connections can work
 #
 #   public ----+---- internet ----+---- router A ---- home A
 #   (a member) |                  +---- router B ---- home B
@@ -61,8 +63,8 @@ home() { # home <router> <host> <network> <extra NAT option>
     ns "$1" iptables -A FORWARD -i wan -m conntrack ! --ctstate ESTABLISHED,RELATED -j DROP
     ns "$1" iptables -A INPUT -i wan -m conntrack ! --ctstate ESTABLISHED,RELATED -j DROP
 }
-home ra a 192.168.1 "${NAT_A:-}"
-home rb b 192.168.2 "${NAT_B:-}"
+home ra a 192.168.1 ${STRICT:+--random-fully}
+home rb b 192.168.2 ${STRICT:+--random-fully}
 
 entry=/ip4/203.0.113.10/udp/4001/quic-v1
 for host in public outsider a b; do tb "$host" account create >/dev/null 2>&1; done
@@ -88,19 +90,25 @@ tb b community join "$C?peer=$entry" --no-dht --no-local >/dev/null 2>&1
 # --- homes behind routers -------------------------------------------------------
 serve a --peer "$entry"; serve b --peer "$entry"
 direct() { grep -q "direct connection made" "$work/a.log" "$work/b.log"; }
-if within 60 direct; then pass "two homes behind routers connect directly"; else miss "two homes behind routers connect directly"; fi
-stop public
-tb a reply "$C" "${topic:0:12}" --nick ann "Sent with the entry peer gone" >/dev/null 2>&1
-check "a post crosses with no third party online" within 15 has b "Sent with the entry peer gone"
+relayed() { grep -q "connected .*relayed=true" "$work/a.log" && grep -q "connected .*relayed=true" "$work/b.log"; }
+if [ -n "${STRICT:-}" ]; then
+    check "two homes behind strict routers connect through a member" within 60 relayed
+else
+    check "two homes behind routers connect directly" within 60 direct
+    stop public
+    tb a reply "$C" "${topic:0:12}" --nick ann "Sent with the entry peer gone" >/dev/null 2>&1
+    check "a post crosses with no third party online" within 15 has b "Sent with the entry peer gone"
+fi
 
 # --- posting apart ----------------------------------------------------------------
+[ -z "${STRICT:-}" ] || stop public
 stop a; stop b
 for n in 1 2 3; do
     for host in public a b; do tb "$host" reply "$C" "${topic:0:12}" --nick "$host" "apart $n from $host" >/dev/null 2>&1; done
 done
 serve public --port 4001 --public "$entry" --torrent-port 6881
 serve a --peer "$entry"; serve b --peer "$entry"
-converged() { same public a 11 && same a b 11; }
+converged() { same public a 10 && same a b 10; }
 check "three peers who posted apart end with the same records" within 60 converged
 
 # --- limbo ------------------------------------------------------------------------
@@ -135,5 +143,5 @@ check "history downloads directly with BitTorrent blocked" grep -q "over a direc
 # --- offline ------------------------------------------------------------------------
 stop public; stop a; stop b
 ns b ip link set wan down
-check "threads display with the network off" has b "Sent with the entry peer gone"
+check "threads display with the network off" has b "apart 1 from a"
 exit $fail

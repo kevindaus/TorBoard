@@ -13,7 +13,7 @@ use libp2p::{
     multiaddr::Protocol as Part,
     noise, relay,
     request_response::{self, OutboundRequestId, ProtocolSupport, ResponseChannel},
-    swarm::{NetworkBehaviour, SwarmEvent, behaviour::toggle::Toggle, dial_opts::DialOpts},
+    swarm::{self, NetworkBehaviour, SwarmEvent, behaviour::toggle::Toggle, dial_opts::DialOpts},
     tcp, yamux,
 };
 use std::{
@@ -30,19 +30,27 @@ const KAD: StreamProtocol = StreamProtocol::new("/torboard/kad/1");
 /// Relays to stay reachable through, for a peer behind a home router.
 const MAX_RELAYS: usize = 2;
 
-#[derive(NetworkBehaviour)]
-struct Behaviour {
-    limits: connection_limits::Behaviour,
-    identify: identify::Behaviour,
-    kad: kad::Behaviour<kad::store::MemoryStore>,
-    gossip: gossipsub::Behaviour,
-    card: request_response::Behaviour<Bytes>,
-    sync: request_response::Behaviour<Bytes>,
-    fetch: request_response::Behaviour<Bytes>,
-    relay_server: Toggle<relay::Behaviour>,
-    relay_client: relay::client::Behaviour,
-    dcutr: dcutr::Behaviour,
-    mdns: Toggle<mdns::tokio::Behaviour>,
+use behaviour::{Behaviour, BehaviourEvent};
+
+/// On its own so that a warning about generated code can be silenced.
+#[allow(unreachable_code)]
+mod behaviour {
+    use super::*;
+
+    #[derive(NetworkBehaviour)]
+    pub struct Behaviour {
+        pub limits: connection_limits::Behaviour,
+        pub identify: identify::Behaviour,
+        pub kad: kad::Behaviour<kad::store::MemoryStore>,
+        pub gossip: gossipsub::Behaviour,
+        pub card: request_response::Behaviour<Bytes>,
+        pub sync: request_response::Behaviour<Bytes>,
+        pub fetch: request_response::Behaviour<Bytes>,
+        pub relay_server: Toggle<relay::Behaviour>,
+        pub relay_client: relay::client::Behaviour,
+        pub dcutr: dcutr::Behaviour,
+        pub mdns: Toggle<mdns::tokio::Behaviour>,
+    }
 }
 
 /// Work that finished outside the network loop.
@@ -79,13 +87,66 @@ fn is_relayed(address: &Multiaddr) -> bool {
 }
 
 fn ip_of(address: &Multiaddr) -> Option<IpAddr> {
-    if is_relayed(address) {
-        return None;
-    }
     address.iter().find_map(|part| match part {
         Part::Ip4(ip) => Some(ip.into()),
         Part::Ip6(ip) => Some(ip.into()),
         _ => None,
+    })
+}
+
+fn swarm_config(config: swarm::Config) -> swarm::Config {
+    config.with_idle_connection_timeout(Duration::from_secs(5 * 60))
+}
+
+fn behaviour(
+    key: &Keypair,
+    relay_client: relay::client::Behaviour,
+    options: &Options,
+) -> Result<Behaviour, Box<dyn std::error::Error + Send + Sync>> {
+    let me = key.public().to_peer_id();
+    let public = !options.public.is_empty();
+
+    let mut kad_config = kad::Config::new(KAD);
+    kad_config.set_query_timeout(Duration::from_secs(20));
+    let mut kad = kad::Behaviour::with_config(me, kad::store::MemoryStore::new(me), kad_config);
+    // Only peers that others can reach should hold the shared index.
+    kad.set_mode(Some(if public { kad::Mode::Server } else { kad::Mode::Client }));
+
+    // Messages carry no sender. Records are signed by their author,
+    // and naming the network peer too would tie it to the account.
+    let gossip_config = gossipsub::ConfigBuilder::default()
+        .validation_mode(gossipsub::ValidationMode::Anonymous)
+        .validate_messages()
+        .message_id_fn(|m| gossipsub::MessageId::from(torboard_core::id::sha256(&m.data).0.to_vec()))
+        .max_transmit_size(64 * 1024)
+        .build()?;
+    let mut gossip = gossipsub::Behaviour::new(gossipsub::MessageAuthenticity::Anonymous, gossip_config)?;
+    gossip.with_peer_score(Default::default(), Default::default())?;
+
+    let relay_config = relay::Config {
+        max_circuit_bytes: 8 * 1024 * 1024,
+        max_circuit_duration: Duration::from_secs(10 * 60),
+        ..Default::default()
+    };
+    let limits = ConnectionLimits::default()
+        .with_max_pending_incoming(Some(64))
+        .with_max_established_incoming(Some(256))
+        .with_max_established_per_peer(Some(4));
+    Ok(Behaviour {
+        limits: connection_limits::Behaviour::new(limits),
+        identify: identify::Behaviour::new(identify::Config::new(NAME.into(), key.public())),
+        kad,
+        gossip,
+        card: requests(codec::CARD, 10),
+        sync: requests(codec::SYNC, 20),
+        fetch: requests(codec::FETCH, 60),
+        relay_server: public.then(|| relay::Behaviour::new(me, relay_config)).into(),
+        relay_client,
+        dcutr: dcutr::Behaviour::new(me),
+        mdns: (options.local_discovery && options.device.is_none())
+            .then(|| mdns::tokio::Behaviour::new(Default::default(), me))
+            .transpose()?
+            .into(),
     })
 }
 
@@ -96,60 +157,29 @@ impl Driver {
         commands: mpsc::Receiver<Command>,
         incoming: mpsc::Sender<Incoming>,
     ) -> Result<Self> {
-        let me = key.public().to_peer_id();
         let public = !options.public.is_empty();
-        let mut swarm = SwarmBuilder::with_existing_identity(key)
-            .with_tokio()
-            .with_tcp(tcp::Config::default().nodelay(true), noise::Config::new, yamux::Config::default)?
-            .with_quic()
-            .with_relay_client(noise::Config::new, yamux::Config::default)?
-            .with_behaviour(|key, relay_client| {
-                let mut kad_config = kad::Config::new(KAD);
-                kad_config.set_query_timeout(Duration::from_secs(20));
-                let mut kad = kad::Behaviour::with_config(me, kad::store::MemoryStore::new(me), kad_config);
-                // Only peers that others can reach should hold the shared index.
-                kad.set_mode(Some(if public { kad::Mode::Server } else { kad::Mode::Client }));
-
-                // Messages carry no sender. Records are signed by their author,
-                // and naming the network peer too would tie it to the account.
-                let gossip_config = gossipsub::ConfigBuilder::default()
-                    .validation_mode(gossipsub::ValidationMode::Anonymous)
-                    .validate_messages()
-                    .message_id_fn(|m| gossipsub::MessageId::from(torboard_core::id::sha256(&m.data).0.to_vec()))
-                    .max_transmit_size(64 * 1024)
-                    .build()?;
-                let mut gossip = gossipsub::Behaviour::new(gossipsub::MessageAuthenticity::Anonymous, gossip_config)?;
-                gossip.with_peer_score(Default::default(), Default::default())?;
-
-                let relay_config = relay::Config {
-                    max_circuit_bytes: 8 * 1024 * 1024,
-                    max_circuit_duration: Duration::from_secs(10 * 60),
-                    ..Default::default()
-                };
-                let limits = ConnectionLimits::default()
-                    .with_max_pending_incoming(Some(64))
-                    .with_max_established_incoming(Some(256))
-                    .with_max_established_per_peer(Some(4));
-                Ok(Behaviour {
-                    limits: connection_limits::Behaviour::new(limits),
-                    identify: identify::Behaviour::new(identify::Config::new(NAME.into(), key.public())),
-                    kad,
-                    gossip,
-                    card: requests(codec::CARD, 10),
-                    sync: requests(codec::SYNC, 20),
-                    fetch: requests(codec::FETCH, 60),
-                    relay_server: public.then(|| relay::Behaviour::new(me, relay_config)).into(),
-                    relay_client,
-                    dcutr: dcutr::Behaviour::new(me),
-                    mdns: options
-                        .local_discovery
-                        .then(|| mdns::tokio::Behaviour::new(Default::default(), me))
-                        .transpose()?
-                        .into(),
+        let builder = SwarmBuilder::with_existing_identity(key).with_tokio();
+        // Dials to TCP addresses other peers claim would escape the device, so
+        // TCP is left out completely rather than just not listened on.
+        let mut swarm = if let Some(device) = &options.device {
+            builder
+                .with_quic_config(|mut config| {
+                    config.bind_device = Some(device.clone());
+                    config
                 })
-            })?
-            .with_swarm_config(|c| c.with_idle_connection_timeout(Duration::from_secs(5 * 60)))
-            .build();
+                .with_relay_client(noise::Config::new, yamux::Config::default)?
+                .with_behaviour(|key, relay_client| behaviour(key, relay_client, &options))?
+                .with_swarm_config(swarm_config)
+                .build()
+        } else {
+            builder
+                .with_tcp(tcp::Config::default().nodelay(true), noise::Config::new, yamux::Config::default)?
+                .with_quic()
+                .with_relay_client(noise::Config::new, yamux::Config::default)?
+                .with_behaviour(|key, relay_client| behaviour(key, relay_client, &options))?
+                .with_swarm_config(swarm_config)
+                .build()
+        };
         for address in options.listen {
             swarm.listen_on(address)?;
         }
@@ -280,11 +310,13 @@ impl Driver {
         match event {
             SwarmEvent::ConnectionEstablished { peer_id, connection_id, endpoint, .. } => {
                 let address = endpoint.get_remote_address().clone();
-                let relayed = is_relayed(&address);
+                let relayed = endpoint.is_relayed();
                 tracing::info!(peer = %peer_id, %address, relayed, "connected");
                 let first = !self.connections.values().any(|c| c.peer == peer_id);
-                self.connections
-                    .insert(connection_id, Connection { peer: peer_id, ip: ip_of(&address), address, relayed });
+                self.connections.insert(
+                    connection_id,
+                    Connection { peer: peer_id, ip: if relayed { None } else { ip_of(&address) }, address, relayed },
+                );
                 if let Some(reply) = self.dials.remove(&connection_id) {
                     _ = reply.send(Ok(()));
                 }

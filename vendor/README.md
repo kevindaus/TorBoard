@@ -1,3 +1,8 @@
 # Vendored code
 
-`librqbit-tracker-comms` is version 9.1.0 from crates.io (Apache-2.0) with one change in `src/tracker_comms_udp.rs`. The original refuses to start on a computer with IPv6 switched off, even when trackers are disabled, which stops all of librqbit. Remove this copy once a release fixes that.
+Copies of published crates, each with one small change. Go back to the published version once it offers the same.
+
+| Crate | Licence | Change |
+|---|---|---|
+| `librqbit-tracker-comms` 9.1.0 | Apache-2.0 | Falls back to IPv4. The original refuses to start on a computer with IPv6 switched off, even when trackers are disabled, which stops all of librqbit. See `src/tracker_comms_udp.rs`. |
+| `libp2p-quic` 0.14.0 | MIT | Adds `Config::bind_device`, which limits every socket to one network interface. Without it, traffic moves to the normal connection when a VPN drops. See `src/config.rs` and `src/transport.rs`. |

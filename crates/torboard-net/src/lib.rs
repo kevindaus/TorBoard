@@ -47,6 +47,9 @@ pub struct Options {
     pub public: Vec<Address>,
     /// Look for members on the same local network.
     pub local_discovery: bool,
+    /// Use only this network interface, such as a VPN's, and go offline when it
+    /// drops. This leaves out TCP and local discovery, which cannot be limited.
+    pub device: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

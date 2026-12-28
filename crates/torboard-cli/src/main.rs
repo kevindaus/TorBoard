@@ -17,7 +17,7 @@ use torboard_core::{
     discover::Limits,
     record::{BlockEntry, Blocklist, Edit, Genesis, Post, Reference, Retract, Topic},
 };
-use torboard_engine::{CommunityLink, Member, Replica, member::Timing, segment};
+use torboard_engine::{CommunityLink, Member, Replica, member::Timing, replica::Settings, segment};
 use torboard_net::{Address, Incoming, Network, Options};
 use torboard_store::Home;
 use torboard_torrent::{Dht, Torrents};
@@ -228,6 +228,11 @@ struct Connect {
     /// Do not look for peers on the local network.
     #[arg(long)]
     no_local: bool,
+    /// Use only this network interface, such as a VPN's (Linux only). TorBoard
+    /// goes offline if it drops, and needs a restart once it is back. Implies
+    /// --no-dht and --no-local, which would use the normal connection.
+    #[arg(long)]
+    only_device: Option<String>,
 }
 
 #[tokio::main]
@@ -413,8 +418,10 @@ fn reference(home: &Home, command: RefCommand) -> Result<()> {
     }
 }
 
+type Change = Box<dyn FnOnce(&mut Settings)>;
+
 fn filter_command(home: &Home, command: FilterCommand) -> Result<()> {
-    let (community, change): (_, Box<dyn FnOnce(&mut torboard_engine::replica::Settings)>) = match command {
+    let (community, change): (_, Change) = match command {
         FilterCommand::Block { community, account } => (community, Box::new(move |s| _ = s.blocked.insert(account))),
         FilterCommand::Unblock { community, account } => (community, Box::new(move |s| _ = s.blocked.remove(&account))),
         FilterCommand::Follow { community, account } => (community, Box::new(move |s| _ = s.followed.insert(account))),
@@ -447,7 +454,7 @@ async fn segments(home: &Home, command: SegmentCommand) -> Result<()> {
             for segment in folder.segments()? {
                 let path = folder.segment_path(&segment);
                 let infohash = torboard_torrent::infohash(&path).await?;
-                infos.push(torboard_engine::replica::describe(&std::fs::read(path)?, infohash)?);
+                infos.push(segment::describe(&std::fs::read(path)?, infohash)?);
             }
             replica.publish_manifest(&account, infos)?;
             println!("{}", folder.segment_path(&name).display());
@@ -536,19 +543,25 @@ impl Session {
                 (port, public, torrent_port, Timing { sync_every, ..Default::default() })
             }
         };
-        let listen = [format!("/ip4/0.0.0.0/udp/{port}/quic-v1"), format!("/ip4/0.0.0.0/tcp/{port}")];
+        let mut listen = vec![format!("/ip4/0.0.0.0/udp/{port}/quic-v1")];
+        if connect.only_device.is_none() {
+            listen.push(format!("/ip4/0.0.0.0/tcp/{port}"));
+        }
         let options = Options {
             key,
             listen: listen.iter().map(|a| a.parse()).collect::<Result<_, _>>()?,
             public,
             local_discovery: !connect.no_local,
+            device: connect.only_device.clone(),
         };
         let (network, incoming) = Network::start(options)?;
         let torrents = Torrents::start(torboard_torrent::Options {
             downloads: home.path().join("downloads"),
             port: torrent_port,
-            dht: if connect.no_dht { Dht::Off } else { Dht::Public },
-            device: None,
+            // The public network is entered by looking up names, and those
+            // lookups go through the operating system.
+            dht: if connect.no_dht || connect.only_device.is_some() { Dht::Off } else { Dht::Public },
+            device: connect.only_device.clone(),
         })
         .await?;
         let member = Arc::new(Member::new(home.clone(), my_id(home)?, network, Some(torrents), timing));
@@ -569,9 +582,6 @@ async fn run(home: &Home, connect: &Connect, role: Role) -> Result<()> {
     };
     let mut session = Session::start(home, connect, role).await?;
     let member = session.member.clone();
-    for id in home.communities()? {
-        member.share_segments(&id).await?;
-    }
     if let Some(port) = member.torrents().and_then(|t| t.port()) {
         println!("sharing history over BitTorrent on port {port}");
     }

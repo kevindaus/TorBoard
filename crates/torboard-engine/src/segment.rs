@@ -2,7 +2,7 @@
 //! and then ID. It never changes and is named by its SHA-256 hash.
 
 use anyhow::{Context, Result, ensure};
-use torboard_core::{Body, Community, Record, RecordId, id::sha256};
+use torboard_core::{Body, Community, Record, RecordId, Time, id::sha256, manifest::SegmentInfo};
 
 pub fn seal<'a>(records: impl Iterator<Item = &'a Record>) -> Vec<u8> {
     let mut records: Vec<_> = records.collect();
@@ -38,4 +38,18 @@ pub fn verify(bytes: &[u8], expected: &RecordId, community: &Community) -> Resul
 /// The hash in a segment's file name.
 pub fn hash_in_name(name: &str) -> Option<RecordId> {
     name.strip_suffix(".jsonl")?.rsplit('_').next()?.parse().ok()
+}
+
+/// What a manifest says about a segment file.
+pub fn describe(bytes: &[u8], infohash: String) -> Result<SegmentInfo> {
+    let text = std::str::from_utf8(bytes)?;
+    let time = |line: Option<&str>| -> Result<Time> { Ok(Record::parse(line.context("empty segment")?)?.header.time) };
+    Ok(SegmentInfo {
+        sha256: sha256(bytes),
+        infohash,
+        bytes: bytes.len() as u64,
+        records: text.lines().count() as u64,
+        from: time(text.lines().next())?,
+        to: time(text.lines().next_back())?,
+    })
 }

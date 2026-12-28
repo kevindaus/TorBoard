@@ -67,9 +67,9 @@ mod tests {
         }
         let mut found = asker.missing;
         let mut expected = missing.map(|n| all[n].1).to_vec();
-        (found.sort(), expected.sort());
+        found.sort();
+        expected.sort();
         assert_eq!(found, expected);
-        println!("{rounds} rounds, {bytes} bytes");
         assert!(rounds <= 5 && bytes < 20_000, "{rounds} rounds, {bytes} bytes");
     }
 }

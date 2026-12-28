@@ -148,9 +148,17 @@ impl Replica {
             }
             // Sealing moves records out of recent.jsonl, so read that again too.
             self.recent_at = 0;
-            let bytes = fs::read(self.folder.segment_path(&name))?;
+            let path = self.folder.segment_path(&name);
             let hash = segment::hash_in_name(&name).with_context(|| format!("{name} has no hash in its name"))?;
-            let records = segment::verify(&bytes, &hash, &self.community).with_context(|| format!("segment {name}"))?;
+            let records = match segment::verify(&fs::read(&path)?, &hash, &self.community) {
+                Ok(records) => records,
+                Err(error) => {
+                    // Set it aside. Sync fetches the records again.
+                    tracing::warn!(name, %error, "this history file is damaged");
+                    fs::rename(&path, path.with_extension("damaged"))?;
+                    continue;
+                }
+            };
             self.sealed.extend(records.iter().map(|r| r.id));
             self.segments.insert(name);
             added.extend(self.take(records, now).added);
@@ -396,7 +404,7 @@ impl Replica {
             return Ok(None);
         }
         let bytes = segment::seal(loose.into_iter());
-        let name = describe(&bytes, String::new())?.file_name();
+        let name = segment::describe(&bytes, String::new())?.file_name();
         self.store_segment(&lock, &name, &bytes, now)?;
         Ok(Some(name))
     }
@@ -404,7 +412,7 @@ impl Replica {
     /// Checks a downloaded segment and adds it to this copy.
     pub fn adopt(&mut self, info: &SegmentInfo, bytes: &[u8], now: Time) -> Result<usize> {
         let records = segment::verify(bytes, &info.sha256, &self.community)?;
-        let name = describe(bytes, info.infohash.clone())?.file_name();
+        let name = segment::describe(bytes, info.infohash.clone())?.file_name();
         ensure!(name == info.file_name(), "the manifest gives the wrong dates for this segment");
         let folder = self.folder.clone();
         let lock = folder.lock()?;
@@ -445,20 +453,6 @@ impl Replica {
             .filter(|(m, _)| m.community == self.community.id)
             .collect())
     }
-}
-
-/// What a manifest says about a segment file.
-pub fn describe(bytes: &[u8], infohash: String) -> Result<SegmentInfo> {
-    let text = std::str::from_utf8(bytes)?;
-    let time = |line: Option<&str>| -> Result<Time> { Ok(Record::parse(line.context("empty segment")?)?.header.time) };
-    Ok(SegmentInfo {
-        sha256: torboard_core::id::sha256(bytes),
-        infohash,
-        bytes: bytes.len() as u64,
-        records: text.lines().count() as u64,
-        from: time(text.lines().next())?,
-        to: time(text.lines().next_back())?,
-    })
 }
 
 impl CardLines {

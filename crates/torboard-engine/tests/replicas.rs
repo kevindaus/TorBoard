@@ -8,7 +8,8 @@ use torboard_core::{
 };
 use torboard_engine::{
     Replica,
-    replica::{Hidden, describe},
+    replica::Hidden,
+    segment::describe,
     sync::{Asker, answer},
 };
 use torboard_store::Home;
@@ -206,5 +207,22 @@ fn a_segment_with_one_changed_byte_is_refused() {
         assert!(b.replica.adopt(&info, &changed, START).is_err());
     }
     assert_eq!(b.replica.adopt(&info, &bytes, START).unwrap(), 7);
+    assert_eq!(a.lines(), b.lines());
+}
+
+#[test]
+fn a_history_file_damaged_on_disk_is_set_aside_and_repaired() {
+    let mut a = Member::founder();
+    a.topic("history", START);
+    let mut b = Member::joins(&a, START);
+    b.pull(&a, START);
+    let name = b.replica.seal(START).unwrap().unwrap();
+    let path = b.replica.folder().segment_path(&name);
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, text.replace("history", "hisTory")).unwrap();
+    b.reopen();
+    assert_eq!(b.replica.community.len(), 1);
+    assert!(path.with_extension("damaged").exists());
+    b.pull(&a, START);
     assert_eq!(a.lines(), b.lines());
 }
