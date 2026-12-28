@@ -61,6 +61,9 @@ pub struct Driver {
     lookups: HashMap<kad::QueryId, (HashSet<PeerId>, oneshot::Sender<Vec<PeerId>>)>,
     connections: HashMap<libp2p::swarm::ConnectionId, Connection>,
     relays: HashSet<PeerId>,
+    advertised: HashSet<Vec<u8>>,
+    /// The listings others hold are missing or out of date.
+    listings_stale: bool,
     outside: FuturesUnordered<Pin<Box<dyn Future<Output = Done> + Send>>>,
 }
 
@@ -163,12 +166,15 @@ impl Driver {
             lookups: HashMap::new(),
             connections: HashMap::new(),
             relays: HashSet::new(),
+            advertised: HashSet::new(),
+            listings_stale: false,
             outside: FuturesUnordered::new(),
         })
     }
 
     pub async fn run(mut self) {
         let mut refresh = tokio::time::interval(Duration::from_secs(5 * 60));
+        let mut soon = tokio::time::interval(Duration::from_secs(2));
         loop {
             tokio::select! {
                 command = self.commands.recv() => match command {
@@ -177,7 +183,12 @@ impl Driver {
                 },
                 event = self.swarm.select_next_some() => self.event(event),
                 Some(done) = self.outside.next() => self.done(done),
-                _ = refresh.tick() => { _ = self.swarm.behaviour_mut().kad.bootstrap(); }
+                _ = refresh.tick() => {
+                    // Fails until the first peer is known.
+                    _ = self.swarm.behaviour_mut().kad.bootstrap();
+                    self.listings_stale = true;
+                }
+                _ = soon.tick(), if self.listings_stale => self.advertise_all(),
             }
         }
     }
@@ -216,11 +227,13 @@ impl Driver {
                 _ = reply.send(sent.inspect_err(|error| tracing::debug!(%error, "not published")).is_ok());
             }
             Command::Advertise(key) => {
-                if let Err(error) = self.swarm.behaviour_mut().kad.start_providing(key.into()) {
-                    tracing::warn!(%error, "could not advertise");
-                }
+                self.advertised.insert(key);
+                self.listings_stale = true;
             }
-            Command::Withdraw(key) => self.swarm.behaviour_mut().kad.stop_providing(&key.into()),
+            Command::Withdraw(key) => {
+                self.advertised.remove(&key);
+                self.swarm.behaviour_mut().kad.stop_providing(&key.into());
+            }
             Command::Find(key, reply) => {
                 let id = self.swarm.behaviour_mut().kad.get_providers(key.into());
                 self.lookups.insert(id, (HashSet::new(), reply));
@@ -231,6 +244,17 @@ impl Driver {
                 let all: HashSet<_> = self.swarm.external_addresses().chain(self.swarm.listeners()).cloned().collect();
                 let named = |a: Multiaddr| a.with_p2p(me).unwrap_or_else(|a| a);
                 _ = reply.send(all.into_iter().map(named).collect());
+            }
+        }
+    }
+
+    /// Listings carry this peer's addresses, so they are sent again whenever
+    /// those change or more peers can hold them.
+    fn advertise_all(&mut self) {
+        self.listings_stale = false;
+        for key in &self.advertised {
+            if let Err(error) = self.swarm.behaviour_mut().kad.start_providing(key.clone().into()) {
+                tracing::warn!(%error, "could not advertise");
             }
         }
     }
@@ -280,6 +304,10 @@ impl Driver {
                 }
             }
             SwarmEvent::NewListenAddr { address, .. } => tracing::info!(%address, "listening"),
+            SwarmEvent::ExternalAddrConfirmed { address } => {
+                tracing::info!(%address, "reachable");
+                self.listings_stale = true;
+            }
             SwarmEvent::Behaviour(event) => self.behaviour_event(event),
             _ => {}
         }
@@ -317,6 +345,7 @@ impl Driver {
                     _ = reply.send(found.into_iter().collect());
                 }
             }
+            BehaviourEvent::Kad(kad::Event::RoutingUpdated { is_new_peer: true, .. }) => self.listings_stale = true,
             BehaviourEvent::Mdns(mdns::Event::Discovered(found)) => {
                 for (peer, address) in found {
                     if !self.swarm.is_connected(&peer) {

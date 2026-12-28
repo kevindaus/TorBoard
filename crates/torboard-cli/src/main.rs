@@ -232,9 +232,14 @@ struct Connect {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let filter =
-        tracing_subscriber::EnvFilter::try_from_env("TORBOARD_LOG").unwrap_or_else(|_| "warn,torboard=info".into());
-    tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).with_target(false).init();
+    let filter = tracing_subscriber::EnvFilter::try_from_env("TORBOARD_LOG")
+        .unwrap_or_else(|_| "error,torboard_engine=info,torboard_net=info,torboard=info".into());
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .with_target(false)
+        .with_ansi(false)
+        .init();
     let cli = Cli::parse();
     let home = Home::open(&cli.home).with_context(|| format!("cannot use {}", cli.home.display()))?;
     match cli.command {
