@@ -1,0 +1,9 @@
+[package]
+name = "torboard-net"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+libp2p = { version = "0.57.1", features = ["tokio", "quic", "tcp", "noise", "yamux", "gossipsub", "kad", "relay", "dcutr", "identify", "mdns", "request-response", "macros", "json", "ed25519"] }

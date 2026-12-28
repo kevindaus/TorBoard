@@ -1,0 +1,9 @@
+[package]
+name = "torboard-torrent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+librqbit = { version = "9.1.0", default-features = false }
