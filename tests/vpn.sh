@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Checks that nothing leaves over the normal connection when TorBoard is limited
+# Checks that nothing leaves or arrives over the normal connection when TorBoard is limited
 # to a VPN, including after the VPN drops. Needs Linux, root, iproute2, iptables
 # and tcpdump.
 #
@@ -67,7 +67,11 @@ trial() {
     ns user $drop
     tb user topic "$C" --nick a --title "After the drop" "x" >/dev/null 2>&1
     sleep 14
-    kill "$run" "$dump"; wait "$run" "$dump" 2>/dev/null
+    # Stop watching first. Once TorBoard has closed, the operating system itself
+    # refuses late packets, over whatever route is left. TorBoard cannot stop
+    # that, so people who depend on this need their VPN's own kill switch.
+    kill "$dump"; wait "$dump" 2>/dev/null
+    kill "$run"; wait "$run" 2>/dev/null
     ip -n "$pre-user" link del vpn 2>/dev/null
     tcpdump -nn -r "$work/wan.pcap" 2>/dev/null | tee "$work/packets" | wc -l
 }

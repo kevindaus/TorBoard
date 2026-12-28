@@ -2,6 +2,80 @@
 
 A forum with no server. A community is a set of small signed text records that every member keeps a copy of. Nobody owns or moderates it, and each person decides what they see.
 
-This repository holds the Phase 2 prototype: a command-line tool that proves the risky parts before any app is built. It is not ready for real use, and its formats can still change.
+This is the Phase 2 prototype: a command-line tool that proves the risky parts before any app is built. **It is not ready for real use.** Its formats can still change, and other peers can see your IP address.
 
-The code is licensed under GPL-3.0-or-later. See [LICENSE](LICENSE).
+## Try it
+
+You need [Rust](https://rustup.rs) 1.100 or newer.
+
+```sh
+cargo build --release
+alias torboard=target/release/torboard
+
+torboard account create
+torboard community create "Linux" --description "All about Linux"
+torboard topic <community> --nick kevin --title "Hello" "The first post"
+torboard run --port 4001
+```
+
+`run` prints the addresses others can use. Someone else joins with:
+
+```sh
+torboard account create
+torboard community join "torboard:<community id>?peer=<address>"
+torboard read <community>
+torboard run --peer <address>
+```
+
+Creating a community takes about 5 minutes of computing, and so does an account's first post in one. Add `--join-minutes 0 --post-seconds 0` when creating a community just for testing. `torboard help` lists everything else.
+
+Everything is stored in `torboard-data` as plain text, apart from `account.key`, which must stay secret. This prototype keeps that key in an ordinary file. The app will use the operating system's credential store.
+
+## Test between two homes
+
+This is the one Phase 2 check that a single computer cannot do. It needs two homes on different internet connections, and a third peer that both can reach, such as a small rented server. The third peer only introduces them.
+
+1. On the server: `torboard run --port 4001 --public /ip4/<server IP>/udp/4001/quic-v1`
+2. In both homes, join the same community through the server, then: `torboard run --peer /ip4/<server IP>/udp/4001/quic-v1`
+3. Wait for `direct connection made through the router`.
+4. Stop the server, post from one home, and read in the other.
+
+If step 3 never appears, that pair of routers needs a relay. Please note which routers they were.
+
+## Tests
+
+```sh
+cargo test --workspace                 # rules, storage, sync, BitTorrent
+sudo tests/phase2.sh                   # real programs behind pretend home routers
+sudo STRICT=1 tests/phase2.sh          # the same with stricter routers
+sudo tests/vpn.sh                      # nothing leaks when a VPN drops
+cargo run --release --example puzzle -p torboard-core
+cargo run --release --example large -p torboard-engine
+```
+
+The scripts in `tests` need Linux and a finished `cargo build`.
+
+## Layout
+
+| Crate | Purpose |
+|---|---|
+| `torboard-core` | The rules. No network and no disk. |
+| `torboard-store` | Files on disk |
+| `torboard-net` | Finding members and talking to them, with libp2p |
+| `torboard-torrent` | History files over BitTorrent, with librqbit |
+| `torboard-engine` | Joins the four above into a working member |
+| `torboard-cli` | The `torboard` command |
+
+`vendor` holds two libraries with small changes. See [vendor/README.md](vendor/README.md).
+
+## Known gaps
+
+- Peers are not yet limited in how many requests they can make.
+- History files are packed only when you run `segment seal`, and are not merged into larger ones.
+- With `--only-device`, a VPN's own kill switch is still needed: once TorBoard has closed, the operating system may answer late packets over the normal connection. Your network identity is also the same with and without the VPN.
+- An account that has been quiet for a long time can post a burst dated in the past at the lowest cost.
+- `--only-device` works on Linux only.
+
+## Licence
+
+GPL-3.0-or-later. See [LICENSE](LICENSE). The code in `vendor` keeps its own licences.

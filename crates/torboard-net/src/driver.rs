@@ -64,6 +64,8 @@ pub struct Driver {
     commands: mpsc::Receiver<Command>,
     incoming: mpsc::Sender<Incoming>,
     public: bool,
+    /// Keep this computer's own addresses to itself.
+    hides_addresses: bool,
     requests: HashMap<OutboundRequestKey, oneshot::Sender<Result<Vec<u8>>>>,
     dials: HashMap<libp2p::swarm::ConnectionId, oneshot::Sender<Result<()>>>,
     lookups: HashMap<kad::QueryId, (HashSet<PeerId>, oneshot::Sender<Vec<PeerId>>)>,
@@ -134,7 +136,11 @@ fn behaviour(
         .with_max_established_per_peer(Some(4));
     Ok(Behaviour {
         limits: connection_limits::Behaviour::new(limits),
-        identify: identify::Behaviour::new(identify::Config::new(NAME.into(), key.public())),
+        identify: identify::Behaviour::new(
+            identify::Config::new(NAME.into(), key.public())
+                // The computer's other addresses include the one the owner hides.
+                .with_hide_listen_addrs(options.device.is_some()),
+        ),
         kad,
         gossip,
         card: requests(codec::CARD, 10),
@@ -191,6 +197,7 @@ impl Driver {
             commands,
             incoming,
             public,
+            hides_addresses: options.device.is_some(),
             requests: HashMap::new(),
             dials: HashMap::new(),
             lookups: HashMap::new(),
@@ -271,7 +278,8 @@ impl Driver {
             Command::Connections(reply) => _ = reply.send(self.connections.values().cloned().collect()),
             Command::Addresses(reply) => {
                 let me = *self.swarm.local_peer_id();
-                let all: HashSet<_> = self.swarm.external_addresses().chain(self.swarm.listeners()).cloned().collect();
+                let own = self.swarm.listeners().filter(|a| !self.hides_addresses || is_relayed(a));
+                let all: HashSet<_> = self.swarm.external_addresses().chain(own).cloned().collect();
                 let named = |a: Multiaddr| a.with_p2p(me).unwrap_or_else(|a| a);
                 _ = reply.send(all.into_iter().map(named).collect());
             }
