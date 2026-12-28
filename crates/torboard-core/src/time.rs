@@ -14,6 +14,11 @@ impl Time {
         Self(Timestamp::now().as_second())
     }
 
+    /// Midnight UTC at the start of the same day.
+    pub fn day(&self) -> Self {
+        Self(self.0 - self.0.rem_euclid(DAY))
+    }
+
     /// For file names, where Windows does not allow colons.
     pub fn compact(&self) -> String {
         self.to_string().replace(['-', ':'], "")

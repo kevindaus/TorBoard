@@ -70,11 +70,12 @@ The scripts in `tests` need Linux and a finished `cargo build`.
 
 ## Known gaps
 
-- Peers are not yet limited in how many requests they can make.
+- The limits go by IP address. Someone with many addresses gets many shares, though at most 8 answers are worked out at once.
+- Requests to the shared index that helps members find each other have no limit of their own.
+- Posts written during a long time offline look the same as posts with a false date. Other members store them all, but pass on only 10 a day.
 - History files are packed only when you run `segment seal`, and are not merged into larger ones.
-- With `--only-device`, a VPN's own kill switch is still needed: once TorBoard has closed, the operating system may answer late packets over the normal connection. Your network identity is also the same with and without the VPN.
-- An account that has been quiet for a long time can post a burst dated in the past at the lowest cost.
 - `--only-device` works on Linux only.
+- With `--only-device`, a VPN's own kill switch is still needed: once TorBoard has closed, the operating system may answer late packets over the normal connection. Your account is also the same with and without the VPN, and only the network identity differs.
 
 ## Licence
 

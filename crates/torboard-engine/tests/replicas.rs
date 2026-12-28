@@ -8,7 +8,7 @@ use torboard_core::{
 };
 use torboard_engine::{
     Replica,
-    replica::Hidden,
+    replica::{Adopted, Hidden},
     segment::describe,
     sync::{Asker, answer},
 };
@@ -70,6 +70,13 @@ impl Member {
             let lines = from.replica.lines(&asker.missing, usize::MAX, now);
             assert!(self.replica.receive(&lines, now).unwrap().bad.is_empty());
         }
+    }
+
+    /// How many of this member's records a newcomer gets from them.
+    fn passed_on(&self, now: Time) -> usize {
+        let mut reader = Member::joins(self, now);
+        reader.pull(self, now);
+        reader.replica.community.len() - 1
     }
 
     fn has(&self, id: &RecordId) -> bool {
@@ -182,12 +189,98 @@ fn new_accounts_are_passed_on_slowly() {
     }
     a.pull(&newcomer, later(30));
     assert_eq!(a.replica.community.len(), 9, "everything is stored");
-    let passed_on = |days| {
-        let mut reader = Member::joins(&a, later(days));
-        reader.pull(&a, later(days));
-        reader.replica.community.len() - 1
-    };
-    assert_eq!([30, 31, 32, 37].map(passed_on), [3, 6, 8, 8]);
+    assert_eq!([30, 31, 32, 37].map(|days| a.passed_on(later(days))), [3, 6, 8, 8]);
+}
+
+#[test]
+fn a_burst_dated_in_the_past_is_passed_on_slowly() {
+    let mut a = Member::founder();
+    let mut quiet = Member::joins(&a, START);
+    quiet.topic("hello", START);
+    a.pull(&quiet, START);
+    (20..=60).for_each(|day| a.replica.mark_online(later(day)).unwrap());
+    // Spread over the past, so that each post costs the least.
+    for day in 21..31 {
+        quiet.topic("cheap", later(day));
+    }
+    a.pull(&quiet, later(40));
+    quiet.topic("on time", later(40));
+    a.pull(&quiet, later(40));
+    assert_eq!(a.replica.community.len(), 13, "everything is stored");
+    assert_eq!([40, 41, 42, 43].map(|days| a.passed_on(later(days))), [4, 7, 10, 12]);
+    a.reopen();
+    assert_eq!(a.passed_on(later(41)), 7, "the times of arrival are on disk");
+}
+
+#[test]
+fn posts_missed_while_this_peer_was_offline_are_not_late() {
+    let mut a = Member::founder();
+    let mut b = Member::joins(&a, START);
+    b.topic("hello", START);
+    a.pull(&b, START);
+    a.replica.mark_online(later(20)).unwrap();
+    for day in 20..30 {
+        b.topic("daily", later(day));
+    }
+    a.replica.mark_online(later(30)).unwrap();
+    a.pull(&b, later(30));
+    assert_eq!(a.passed_on(later(30)), 11);
+}
+
+#[test]
+fn an_account_that_signs_two_histories_is_slowed_down_for_good() {
+    let mut a = Member::founder();
+    let mut b = Member::joins(&a, START);
+    b.topic("shared", START);
+    a.pull(&b, START);
+    // The same account on a second computer that never hears of the first.
+    let mut twin = Member::joins(&a, START);
+    twin.account = Account::from_secret(&b.account.secret());
+    twin.pull(&b, START);
+    twin.reopen();
+    (0..3).for_each(|_| _ = b.topic("one", later(100)));
+    a.pull(&b, later(100));
+    assert_eq!(a.passed_on(later(100)), 4, "an old account in good standing");
+    (0..5).for_each(|_| _ = twin.topic("two", later(100)));
+    a.pull(&twin, later(100));
+    assert_eq!(a.replica.community.len(), 10);
+    let passed_on = [100, 101, 102].map(|days| a.passed_on(later(days)));
+    assert!(passed_on[0] < 9 && passed_on[2] == 9, "{passed_on:?}");
+}
+
+#[test]
+fn history_files_leave_out_listed_accounts() {
+    let mut a = Member::founder();
+    let mut spammer = Member::joins(&a, START);
+    let (spam, topic) = (spammer.topic("buy now", START), a.topic("hello", START));
+    a.pull(&spammer, START);
+    let mut before = Member::joins(&a, START);
+    let name = a.replica.seal(START).unwrap().unwrap();
+    let bytes = std::fs::read(a.replica.folder().segment_path(&name)).unwrap();
+    let info = describe(&bytes, "0".repeat(40)).unwrap();
+    before.replica.adopt(&info, &bytes, START).unwrap();
+    assert_eq!(before.replica.shareable(), [&name]);
+
+    let entry = BlockEntry { account: spammer.account.id(), reason: "spam".into(), example: None };
+    let list = Blocklist { title: "No spam".into(), entries: vec![entry] };
+    a.replica.write(&a.account, Body::Blocklist(list), START).unwrap();
+    let publisher = a.account.id();
+    let mut after = Member::joins(&a, START);
+    for member in [&mut before, &mut after] {
+        member.replica.change_settings(|s| _ = s.lists.insert(publisher)).unwrap();
+        let (mut asker, first) = Asker::start(&member.replica.offered(true, START)).unwrap();
+        asker.next(&answer(&a.replica.offered(true, START), &first).unwrap()).unwrap();
+        let lines = a.replica.lines(&asker.missing, usize::MAX, START);
+        member.replica.receive(&lines, START).unwrap();
+    }
+    assert!(before.replica.shareable().is_empty(), "a file fetched earlier is no longer handed out");
+    assert!(before.has(&spam), "but it is not deleted either");
+
+    let adopted = after.replica.adopt(&info, &bytes, START).unwrap();
+    assert_eq!(adopted, Adopted { records: 2, refused: 1 });
+    after.reopen();
+    assert!(after.has(&topic) && !after.has(&spam));
+    assert!(after.replica.folder().segments().unwrap().is_empty());
 }
 
 #[test]
@@ -206,7 +299,7 @@ fn a_segment_with_one_changed_byte_is_refused() {
         changed[at] ^= 1;
         assert!(b.replica.adopt(&info, &changed, START).is_err());
     }
-    assert_eq!(b.replica.adopt(&info, &bytes, START).unwrap(), 7);
+    assert_eq!(b.replica.adopt(&info, &bytes, START).unwrap(), Adopted { records: 7, refused: 0 });
     assert_eq!(a.lines(), b.lines());
 }
 

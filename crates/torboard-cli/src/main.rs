@@ -5,6 +5,7 @@ mod show;
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, Parser, Subcommand};
 use std::{
+    collections::BTreeSet,
     io::Write,
     net::SocketAddr,
     path::PathBuf,
@@ -451,8 +452,8 @@ async fn segments(home: &Home, command: SegmentCommand) -> Result<()> {
             };
             let folder = replica.folder().clone();
             let mut infos = Vec::new();
-            for segment in folder.segments()? {
-                let path = folder.segment_path(&segment);
+            for segment in replica.shareable() {
+                let path = folder.segment_path(segment);
                 let infohash = torboard_torrent::infohash(&path).await?;
                 infos.push(segment::describe(&std::fs::read(path)?, infohash)?);
             }
@@ -488,6 +489,7 @@ async fn fetch(
     let manifests = session.member.manifests(&id, &hints).await?;
     ensure!(!manifests.is_empty(), "nobody has published any history");
     let mut done: Vec<String> = held;
+    let mut failed = BTreeSet::new();
     for (peer, manifest) in manifests {
         for info in &manifest.segments {
             let name = info.file_name();
@@ -505,11 +507,24 @@ async fn fetch(
                 way = "a direct connection";
                 result = session.member.fetch_directly(&id, info, peer).await;
             }
-            let records = result.with_context(|| format!("could not fetch {name}"))?;
-            println!("{name}: {records} records over {way} in {:.1} s", start.elapsed().as_secs_f64());
+            // Someone else may list the same file and still have it.
+            let adopted = match result {
+                Ok(adopted) => adopted,
+                Err(error) => {
+                    eprintln!("{name}: could not fetch it from {peer}: {error:#}");
+                    failed.insert(name);
+                    continue;
+                }
+            };
+            println!("{name}: {} records over {way} in {:.1} s", adopted.records, start.elapsed().as_secs_f64());
+            if adopted.refused > 0 {
+                println!("  left out {} records from accounts on a list you follow", adopted.refused);
+            }
+            failed.remove(&name);
             done.push(name);
         }
     }
+    ensure!(failed.is_empty(), "could not fetch {} history files", failed.len());
     Ok(())
 }
 
@@ -536,9 +551,12 @@ impl Session {
         let (port, public, torrent_port, timing) = match role {
             Role::Visitor => (0, vec![], 0, Timing::default()),
             Role::Resident { port, public, sync_every, torrent_port } => {
-                match home.secret("network.key")? {
+                // One identity for both would let others link the VPN's address
+                // to the usual one.
+                let name = if connect.only_device.is_some() { "network-vpn.key" } else { "network.key" };
+                match home.secret(name)? {
                     Some(saved) => key = saved,
-                    None => home.save_secret("network.key", &key)?,
+                    None => home.save_secret(name, &key)?,
                 }
                 (port, public, torrent_port, Timing { sync_every, ..Default::default() })
             }

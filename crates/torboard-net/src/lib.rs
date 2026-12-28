@@ -7,7 +7,7 @@ mod driver;
 use anyhow::{Context, Result};
 use libp2p::{Multiaddr, PeerId, identity::Keypair, multiaddr::Protocol as Part};
 use std::{
-    net::{IpAddr, SocketAddr},
+    net::{IpAddr, Ipv6Addr, SocketAddr},
     time::Duration,
 };
 use tokio::sync::{mpsc, oneshot};
@@ -29,6 +29,36 @@ pub enum Protocol {
     Sync,
     /// Records, manifests and segments.
     Fetch,
+}
+
+/// Who sent something, and from where.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Sender {
+    pub peer: Peer,
+    /// Unknown when relayed.
+    pub ip: Option<IpAddr>,
+}
+
+/// One computer or home, as far as can be told from outside. Peer IDs cost
+/// nothing to make, so limits go by address where there is one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Source {
+    Address(IpAddr),
+    Relayed(Peer),
+}
+
+impl Sender {
+    pub fn source(&self) -> Source {
+        self.ip.map_or(Source::Relayed(self.peer), |ip| Source::Address(home_of(ip)))
+    }
+}
+
+/// An IPv6 home usually holds a whole /64 of addresses.
+fn home_of(ip: IpAddr) -> IpAddr {
+    match ip.to_canonical() {
+        IpAddr::V6(ip) => Ipv6Addr::from_bits(ip.to_bits() >> 64 << 64).into(),
+        ip => ip,
+    }
 }
 
 /// Largest request, and largest answer per protocol.
@@ -65,7 +95,7 @@ pub enum Verdict {
 #[derive(Debug)]
 pub enum Incoming {
     Request {
-        from: Peer,
+        from: Sender,
         protocol: Protocol,
         bytes: Vec<u8>,
         /// Dropping this refuses the request.
@@ -73,11 +103,12 @@ pub enum Incoming {
     },
     /// A live message on a joined topic.
     Message {
+        from: Sender,
         topic: String,
         bytes: Vec<u8>,
         verdict: oneshot::Sender<Verdict>,
     },
-    Connected(Peer),
+    Connected(Sender),
     /// A relayed connection was replaced by a direct one.
     Direct(Peer),
 }
@@ -178,5 +209,19 @@ impl Network {
     /// This peer's own addresses, including any through a relay.
     pub async fn addresses(&self) -> Vec<Address> {
         self.ask(Command::Addresses).await.unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn neighbouring_addresses_count_as_one_home() {
+        let home = |ip: &str| home_of(ip.parse().unwrap());
+        assert_eq!(home("2001:db8:1:2::1"), home("2001:db8:1:2:ffff::9"));
+        assert_ne!(home("2001:db8:1:2::1"), home("2001:db8:1:3::1"));
+        assert_eq!(home("::ffff:192.0.2.1"), home("192.0.2.1"));
+        assert_ne!(home("192.0.2.1"), home("192.0.2.2"));
     }
 }

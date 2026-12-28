@@ -1,6 +1,7 @@
 use crate::{
-    Command, Connection, Incoming, Options, Protocol, Verdict,
+    Command, Connection, Incoming, Options, Protocol, Sender, Verdict,
     codec::{self, Bytes},
+    home_of,
 };
 use anyhow::{Result, anyhow};
 use futures::{StreamExt, stream::FuturesUnordered};
@@ -29,6 +30,8 @@ const NAME: &str = "/torboard/1";
 const KAD: StreamProtocol = StreamProtocol::new("/torboard/kad/1");
 /// Relays to stay reachable through, for a peer behind a home router.
 const MAX_RELAYS: usize = 2;
+/// Connections one home may open to this peer, out of 256 for everyone.
+const MAX_FROM_ONE_HOME: usize = 16;
 
 use behaviour::{Behaviour, BehaviourEvent};
 
@@ -94,6 +97,21 @@ fn ip_of(address: &Multiaddr) -> Option<IpAddr> {
         Part::Ip6(ip) => Some(ip.into()),
         _ => None,
     })
+}
+
+/// The library's defaults expect a steady stream of messages and lower the score
+/// of members of a quiet community. Here only broken messages count, and a
+/// sender of about five in a minute is ignored for a while.
+fn topic_scoring() -> gossipsub::TopicScoreParams {
+    gossipsub::TopicScoreParams {
+        time_in_mesh_weight: 0.0,
+        first_message_deliveries_weight: 0.0,
+        mesh_message_deliveries_weight: 0.0,
+        mesh_failure_penalty_weight: 0.0,
+        invalid_message_deliveries_weight: -10.0,
+        invalid_message_deliveries_decay: 0.995,
+        ..Default::default()
+    }
 }
 
 fn swarm_config(config: swarm::Config) -> swarm::Config {
@@ -254,7 +272,12 @@ impl Driver {
                 self.requests.insert((protocol, id), reply);
             }
             Command::Join(topic) => {
-                if let Err(error) = self.swarm.behaviour_mut().gossip.subscribe(&gossipsub::IdentTopic::new(topic)) {
+                let topic = gossipsub::IdentTopic::new(topic);
+                let gossip = &mut self.swarm.behaviour_mut().gossip;
+                if let Err(error) = gossip.set_topic_params(topic.clone(), topic_scoring()) {
+                    tracing::warn!(%error, "could not set up scoring");
+                }
+                if let Err(error) = gossip.subscribe(&topic) {
                     tracing::warn!(%error, "could not join a topic");
                 }
             }
@@ -320,16 +343,22 @@ impl Driver {
                 let address = endpoint.get_remote_address().clone();
                 let relayed = endpoint.is_relayed();
                 tracing::info!(peer = %peer_id, %address, relayed, "connected");
+                let ip = if relayed { None } else { ip_of(&address) };
+                if let Some(home) = ip.map(home_of).filter(|_| endpoint.is_listener()) {
+                    let open = self.connections.values().filter(|c| c.ip.map(home_of) == Some(home)).count();
+                    if open >= MAX_FROM_ONE_HOME {
+                        tracing::debug!(%address, "too many connections from one place");
+                        self.swarm.close_connection(connection_id);
+                        return;
+                    }
+                }
                 let first = !self.connections.values().any(|c| c.peer == peer_id);
-                self.connections.insert(
-                    connection_id,
-                    Connection { peer: peer_id, ip: if relayed { None } else { ip_of(&address) }, address, relayed },
-                );
+                self.connections.insert(connection_id, Connection { peer: peer_id, ip, address, relayed });
                 if let Some(reply) = self.dials.remove(&connection_id) {
                     _ = reply.send(Ok(()));
                 }
                 if first {
-                    self.pass_on(Incoming::Connected(peer_id));
+                    self.pass_on(Incoming::Connected(Sender { peer: peer_id, ip }));
                 }
             }
             SwarmEvent::ConnectionClosed { connection_id, peer_id, num_established, .. } => {
@@ -365,7 +394,13 @@ impl Driver {
                     let verdict = judged.await.unwrap_or(Verdict::Ignore);
                     Done::Judged(message_id, propagation_source, verdict)
                 }));
-                self.pass_on(Incoming::Message { topic: message.topic.into_string(), bytes: message.data, verdict });
+                let from = self.sender(propagation_source);
+                self.pass_on(Incoming::Message {
+                    from,
+                    topic: message.topic.into_string(),
+                    bytes: message.data,
+                    verdict,
+                });
             }
             BehaviourEvent::Kad(kad::Event::OutboundQueryProgressed {
                 id,
@@ -436,7 +471,7 @@ impl Driver {
                 request_response::Message::Request { request, channel, .. } => {
                     let (reply, answer) = oneshot::channel();
                     self.outside.push(Box::pin(async move { Done::Answer(protocol, channel, answer.await.ok()) }));
-                    self.pass_on(Incoming::Request { from: peer, protocol, bytes: request, reply });
+                    self.pass_on(Incoming::Request { from: self.sender(peer), protocol, bytes: request, reply });
                 }
                 request_response::Message::Response { request_id, response } => {
                     if let Some(reply) = self.requests.remove(&(protocol, request_id)) {
@@ -451,6 +486,11 @@ impl Driver {
             }
             _ => {}
         }
+    }
+
+    /// Goes by a direct connection if there is one.
+    fn sender(&self, peer: PeerId) -> Sender {
+        Sender { peer, ip: self.connections.values().filter(|c| c.peer == peer).find_map(|c| c.ip) }
     }
 
     /// Never waits. When the application falls behind, new work is refused

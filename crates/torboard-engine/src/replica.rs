@@ -4,8 +4,9 @@ use crate::segment;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, hash_map::Entry},
     fs,
+    ops::Bound::Excluded,
     sync::{Arc, atomic::AtomicBool},
 };
 use torboard_core::{
@@ -38,7 +39,17 @@ pub struct Settings {
 #[serde(default)]
 struct Seen {
     joined: Option<Time>,
-    accounts: BTreeMap<AccountId, Time>,
+    /// The start of each day on which this peer compared records with another.
+    online: BTreeSet<Time>,
+}
+
+/// When a record reached this peer. Unlike the time inside the record, its
+/// author cannot choose this one.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Arrival {
+    id: RecordId,
+    time: Time,
 }
 
 #[derive(Debug, Default)]
@@ -49,6 +60,14 @@ pub struct Received {
     pub waiting: usize,
     /// Broken or forged. The sender should have known better.
     pub bad: Vec<Error>,
+}
+
+/// What was in a downloaded segment.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Adopted {
+    pub records: usize,
+    /// From accounts on a list the owner follows, and thrown away.
+    pub refused: usize,
 }
 
 /// Why an account's posts are hidden.
@@ -72,8 +91,11 @@ pub struct Replica {
     folder: Folder,
     me: Option<AccountId>,
     seen: Seen,
+    arrived: HashMap<RecordId, Time>,
+    arrivals_at: u64,
     recent_at: u64,
-    segments: BTreeSet<String>,
+    /// Each segment file and whose records it holds.
+    segments: BTreeMap<String, HashSet<AccountId>>,
     sealed: HashSet<RecordId>,
     /// Records turned down, so that they are not fetched again on every sync.
     skipped: HashSet<RecordId>,
@@ -95,10 +117,7 @@ impl Replica {
         let mut replica = Self::open(home, &id, me)?;
         let _lock = replica.folder.lock()?;
         if replica.seen.joined.is_none() {
-            replica.seen.joined = Some(now);
-            let founder = replica.community.genesis.founder;
-            replica.seen.accounts.insert(founder, now);
-            replica.save_seen()?;
+            replica.change_seen(|seen| _ = seen.joined.get_or_insert(now))?;
         }
         drop(_lock);
         Ok(replica)
@@ -115,8 +134,10 @@ impl Replica {
             seen: folder.load("seen.json")?,
             folder,
             me,
+            arrived: HashMap::new(),
+            arrivals_at: 0,
             recent_at: 0,
-            segments: BTreeSet::new(),
+            segments: BTreeMap::new(),
             sealed: HashSet::new(),
             skipped: HashSet::new(),
         };
@@ -141,9 +162,15 @@ impl Replica {
             self.settings = settings;
             self.skipped.clear();
         }
+        // Read first, so that a record another program stored keeps its time.
+        let has_arrivals = self.folder.has("arrivals.jsonl");
+        let (lines, at) = self.folder.read_lines("arrivals.jsonl", self.arrivals_at)?;
+        self.arrivals_at = at;
+        let arrivals = lines.iter().filter_map(|l| serde_json::from_str::<Arrival>(l).ok());
+        self.arrived.extend(arrivals.map(|a| (a.id, a.time)));
         let mut added = Vec::new();
         for name in self.folder.segments()? {
-            if self.segments.contains(&name) {
+            if self.segments.contains_key(&name) {
                 continue;
             }
             // Sealing moves records out of recent.jsonl, so read that again too.
@@ -160,17 +187,18 @@ impl Replica {
                 }
             };
             self.sealed.extend(records.iter().map(|r| r.id));
-            self.segments.insert(name);
+            self.segments.insert(name, records.iter().map(|r| r.author()).collect());
             added.extend(self.take(records, now).added);
         }
-        if self.folder.recent_len() < self.recent_at {
+        if self.folder.len_of("recent.jsonl") < self.recent_at {
             self.recent_at = 0;
         }
-        let (lines, at) = self.folder.recent(self.recent_at)?;
+        let (lines, at) = self.folder.read_lines("recent.jsonl", self.recent_at)?;
         self.recent_at = at;
         // A line damaged on disk is skipped. Sync fetches the record again.
         added.extend(self.take(lines.iter().filter_map(|l| Record::parse(l).ok()), now).added);
-        self.note_seen(&added, now)?;
+        // A folder from before arrivals were kept has only the claimed times.
+        self.note_arrivals(&added, |r| if has_arrivals { now } else { r.header.time })?;
         Ok(added)
     }
 
@@ -216,28 +244,42 @@ impl Replica {
     fn keep(&mut self, added: &[Arc<Record>], now: Time) -> Result<()> {
         if !added.is_empty() {
             let lines: Vec<_> = added.iter().map(|r| r.line.as_str()).collect();
-            self.recent_at = self.folder.append(self.recent_at, &lines)?;
-            self.note_seen(added, now)?;
+            self.recent_at = self.folder.append("recent.jsonl", self.recent_at, &lines)?;
+            self.note_arrivals(added, |_| now)?;
         }
         Ok(())
     }
 
-    fn note_seen(&mut self, added: &[Arc<Record>], now: Time) -> Result<()> {
-        let before = self.seen.accounts.len();
+    fn note_arrivals(&mut self, added: &[Arc<Record>], time: impl Fn(&Record) -> Time) -> Result<()> {
+        let mut lines = Vec::new();
         for record in added {
-            self.seen.accounts.entry(record.author()).or_insert(now);
+            if let Entry::Vacant(entry) = self.arrived.entry(record.id) {
+                let time = *entry.insert(time(record));
+                lines.push(serde_json::to_string(&Arrival { id: record.id, time })?);
+            }
         }
-        if self.seen.accounts.len() > before { self.save_seen() } else { Ok(()) }
+        if !lines.is_empty() {
+            let lines: Vec<_> = lines.iter().map(String::as_str).collect();
+            self.arrivals_at = self.folder.append("arrivals.jsonl", self.arrivals_at, &lines)?;
+        }
+        Ok(())
     }
 
-    fn save_seen(&mut self) -> Result<()> {
-        let saved: Seen = self.folder.load("seen.json")?;
-        self.seen.joined = self.seen.joined.into_iter().chain(saved.joined).min();
-        for (account, time) in saved.accounts {
-            let first = self.seen.accounts.entry(account).or_insert(time);
-            *first = time.min(*first);
-        }
+    /// Must be called with the folder locked.
+    fn change_seen(&mut self, change: impl FnOnce(&mut Seen)) -> Result<()> {
+        self.seen = self.folder.load("seen.json")?;
+        change(&mut self.seen);
         Ok(self.folder.save("seen.json", &self.seen)?)
+    }
+
+    /// Notes that this peer has compared records with another today. A record
+    /// from before today that shows up tomorrow is then known to be late.
+    pub fn mark_online(&mut self, now: Time) -> Result<()> {
+        if self.seen.online.contains(&now.day()) {
+            return Ok(());
+        }
+        let _lock = self.folder.lock()?;
+        self.change_seen(|seen| _ = seen.online.insert(now.day()))
     }
 
     /// Writes a record as this account. Solves the puzzle without holding the
@@ -303,33 +345,67 @@ impl Replica {
         hidden
     }
 
-    /// How many of an account's records this peer passes on by now. `None`
-    /// means all of them.
-    fn allowance(&self, account: &AccountId, split: bool, now: Time) -> Option<usize> {
-        let joined = self.seen.joined.unwrap_or(now);
-        let first = self.seen.accounts.get(account).copied().unwrap_or(now);
-        let age = (now.0 - first.0).max(0);
-        let peer_is_new = now.0 - joined.0 < NEW_ACCOUNT_DAYS * DAY;
-        let account_is_new = age < NEW_ACCOUNT_DAYS * DAY;
-        // An account that signs two histories could dodge the rising cost, so
-        // the daily limit never ends for it.
-        if Some(*account) == self.me || !split && (peer_is_new || !account_is_new) {
-            return None;
+    fn arrival(&self, record: &Record) -> Time {
+        let founding = || self.seen.joined.filter(|_| record.header.kind == Kind::Genesis);
+        self.arrived.get(&record.id).copied().or_else(founding).unwrap_or(record.header.time)
+    }
+
+    /// When this peer first saw an account.
+    fn first_seen(&self, account: &AccountId) -> Option<Time> {
+        self.community.by_author(account).map(|r| self.arrival(r)).min()
+    }
+
+    /// Dated before a whole day on which this peer was online and did not get
+    /// it. Either its author was offline, or the date is false.
+    fn is_late(&self, record: &Record, arrival: Time) -> bool {
+        let (claimed, arrived) = (record.header.time.day(), arrival.day());
+        claimed < arrived && self.seen.online.range((Excluded(claimed), Excluded(arrived))).next().is_some()
+    }
+
+    /// The part of an account's history that this peer passes on by now.
+    ///
+    /// A daily number applies to records that arrived while the account was
+    /// new, that arrived late, or that arrived after the account had signed two
+    /// histories. The rest follow at once, but never before an earlier record,
+    /// since nobody could check them without it.
+    fn passed_on(&self, account: &AccountId, now: Time) -> Vec<&Arc<Record>> {
+        let records: Vec<_> = self.community.by_author(account).collect();
+        if Some(*account) == self.me {
+            return records;
         }
-        Some(self.community.genesis.new_account_posts_per_day as usize * (1 + age / DAY) as usize)
+        const WEEK: i64 = NEW_ACCOUNT_DAYS * DAY;
+        let first = self.first_seen(account).unwrap_or(now);
+        let split = self.community.split_at(account, |r| self.arrival(r));
+        let per_day = self.community.genesis.new_account_posts_per_day as usize;
+        let mut releases: Vec<i64> = Vec::new();
+        let is_released = |record: &&Arc<Record>| {
+            let arrival = self.arrival(record);
+            // To a peer that has just joined, everyone looks new and all of
+            // history looks late.
+            let settled = self.seen.joined.is_some_and(|joined| arrival.0 - joined.0 >= WEEK);
+            let suspect = split.is_some_and(|split| arrival >= split) || settled && self.is_late(record, arrival);
+            let new = settled && arrival.0 - first.0 < WEEK;
+            if !suspect && !new {
+                return true;
+            }
+            let turn = match releases.len().checked_sub(per_day) {
+                Some(earlier) if per_day > 0 => releases[earlier] + DAY,
+                Some(_) => i64::MAX,
+                None => arrival.0,
+            };
+            let release = arrival.0.max(turn).min(if suspect { i64::MAX } else { first.0 + WEEK });
+            releases.push(release);
+            release <= now.0
+        };
+        records.into_iter().take_while(is_released).collect()
     }
 
     /// The records this peer passes on. The rest are kept back, not lost.
     pub fn offered(&self, only_lists: bool, now: Time) -> Vec<(Time, RecordId)> {
         let refusing = self.refusing();
-        let split = self.community.split_accounts();
-        let mut offered = Vec::new();
-        for account in self.community.accounts().filter(|a| !refusing.contains_key(a)) {
-            let allowance = self.allowance(account, split.contains(account), now).unwrap_or(usize::MAX);
-            let records = self.community.by_author(account).take(allowance);
-            offered.extend(records.filter(|r| !only_lists || r.header.kind == Kind::Blocklist).map(|r| r.order()));
-        }
-        offered
+        let accounts = self.community.accounts().filter(|a| !refusing.contains_key(a));
+        let records = accounts.flat_map(|a| self.passed_on(a, now));
+        records.filter(|r| !only_lists || r.header.kind == Kind::Blocklist).map(|r| r.order()).collect()
     }
 
     /// Leaves out records already held or turned down.
@@ -340,24 +416,24 @@ impl Replica {
     /// Whether a record that just arrived may be passed on right away.
     pub fn passes_on(&self, record: &Record, now: Time) -> bool {
         let author = record.author();
-        let split = self.community.split_accounts().contains(&author);
-        !self.refusing().contains_key(&author)
-            && self
-                .allowance(&author, split, now)
-                .is_none_or(|n| self.community.by_author(&author).take(n).any(|r| r.id == record.id))
+        !self.refusing().contains_key(&author) && self.passed_on(&author, now).iter().any(|r| r.id == record.id)
     }
 
     /// The lines of the wanted records, up to about `max_bytes`, leaving out
     /// anything this peer does not pass on.
     pub fn lines(&self, wanted: &[RecordId], max_bytes: usize, now: Time) -> Vec<String> {
-        let offered: HashSet<_> = self.offered(false, now).into_iter().map(|(_, id)| id).collect();
+        let refusing = self.refusing();
+        let held: Vec<_> = wanted.iter().filter_map(|id| self.community.get(id)).collect();
+        let authors: HashSet<_> = held.iter().map(|r| r.author()).filter(|a| !refusing.contains_key(a)).collect();
+        let offered: HashSet<_> = authors.iter().flat_map(|a| self.passed_on(a, now)).map(|r| r.id).collect();
         let mut left = max_bytes;
-        let held = wanted.iter().filter(|id| offered.contains(id)).filter_map(|id| self.community.get(id));
-        held.map_while(|r| {
-            left = left.checked_sub(r.line.len() + 1)?;
-            Some(r.line.clone())
-        })
-        .collect()
+        held.into_iter()
+            .filter(|r| offered.contains(&r.id))
+            .map_while(|r| {
+                left = left.checked_sub(r.line.len() + 1)?;
+                Some(r.line.clone())
+            })
+            .collect()
     }
 
     /// The genesis and the top references, best first: those signed by
@@ -371,7 +447,7 @@ impl Replica {
                 continue;
             }
             let followed = self.settings.followed.contains(&author);
-            let first = self.seen.accounts.get(&author).copied().unwrap_or(now);
+            let first = self.first_seen(&author).unwrap_or(now);
             let old = usize::from(now.0 - first.0 >= NEW_ACCOUNT_DAYS * DAY);
             let entry = targets.entry(reference.community).or_insert((followed, 0, record));
             if followed && !entry.0 {
@@ -409,15 +485,34 @@ impl Replica {
         Ok(Some(name))
     }
 
-    /// Checks a downloaded segment and adds it to this copy.
-    pub fn adopt(&mut self, info: &SegmentInfo, bytes: &[u8], now: Time) -> Result<usize> {
+    /// Segment files that may be handed out. One that holds records of a listed
+    /// account stays on disk but goes to nobody.
+    pub fn shareable(&self) -> Vec<&String> {
+        let refusing = self.refusing();
+        let allowed = |accounts: &HashSet<AccountId>| !accounts.iter().any(|a| refusing.contains_key(a));
+        self.segments.iter().filter(|(_, accounts)| allowed(accounts)).map(|(name, _)| name).collect()
+    }
+
+    /// Checks a downloaded segment and adds it to this copy. If it holds
+    /// records of listed accounts, only the others are kept, as loose records.
+    pub fn adopt(&mut self, info: &SegmentInfo, bytes: &[u8], now: Time) -> Result<Adopted> {
         let records = segment::verify(bytes, &info.sha256, &self.community)?;
         let name = segment::describe(bytes, info.infohash.clone())?.file_name();
         ensure!(name == info.file_name(), "the manifest gives the wrong dates for this segment");
         let folder = self.folder.clone();
         let lock = folder.lock()?;
-        self.store_segment(&lock, &name, bytes, now)?;
-        Ok(records.len())
+        self.refresh_locked(&lock, now)?;
+        let refusing = self.refusing();
+        let total = records.len();
+        let (refused, wanted): (Vec<_>, Vec<_>) = records.into_iter().partition(|r| refusing.contains_key(&r.author()));
+        if refused.is_empty() {
+            self.store_segment(&lock, &name, bytes, now)?;
+        } else {
+            self.skipped.extend(refused.iter().map(|r| r.id));
+            let added = self.take(wanted, now).added;
+            self.keep(&added, now)?;
+        }
+        Ok(Adopted { records: total - refused.len(), refused: refused.len() })
     }
 
     fn store_segment(&mut self, lock: &Lock, name: &str, bytes: &[u8], now: Time) -> Result<()> {

@@ -261,6 +261,18 @@ impl Community {
         self.chains.iter().filter(|(_, c)| split(c)).map(|(a, _)| *a).collect()
     }
 
+    /// When an account was first seen to have signed two records with the same
+    /// number, given when each record arrived.
+    pub fn split_at(&self, account: &AccountId, arrival: impl Fn(&Record) -> Time) -> Option<Time> {
+        let chain = self.chains.get(account)?;
+        let second = |ids: &Vec<RecordId>| {
+            let mut times: Vec<_> = ids.iter().map(|id| arrival(&self.records[id])).collect();
+            times.sort();
+            times.get(1).copied()
+        };
+        chain.values().filter(|ids| ids.len() > 1).filter_map(second).min()
+    }
+
     /// An account's newest block list, even if its earlier records are missing.
     pub fn blocklist(&self, publisher: &AccountId) -> Option<(&Arc<Record>, &Blocklist)> {
         let waiting = self.waiting.values().flatten().filter(|r| r.author() == *publisher);

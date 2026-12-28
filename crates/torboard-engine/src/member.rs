@@ -3,7 +3,8 @@
 
 use crate::{
     Replica,
-    replica::CardLines,
+    limit::Limiter,
+    replica::{Adopted, CardLines},
     sync::{Asker, answer},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -15,18 +16,20 @@ use std::{
     fs::File,
     io::{Read, Seek, SeekFrom},
     net::SocketAddr,
-    path::PathBuf,
     sync::{Arc, Mutex, MutexGuard},
     time::{Duration, Instant},
 };
-use tokio::{sync::mpsc, task::block_in_place};
+use tokio::{
+    sync::{Semaphore, mpsc},
+    task::block_in_place,
+};
 use torboard_core::{
     AccountId, RecordId, Time,
     discover::{Card, Fetched, Graph, Limits, discover},
     id::hash,
     manifest::{Manifest, SegmentInfo},
 };
-use torboard_net::{Address, Incoming, Network, Peer, Protocol, Verdict};
+use torboard_net::{Address, Incoming, Network, Peer, Protocol, Sender, Source, Verdict};
 use torboard_store::Home;
 use torboard_torrent::{Torrents, Wanted};
 
@@ -42,6 +45,11 @@ const MAX_SEGMENT: u64 = 600 * 1024 * 1024;
 /// Peers that filter nothing, which a peer that follows block lists stays
 /// connected to.
 const UNFILTERED_LINKS: usize = 2;
+/// Answers worked out at the same moment, whoever they are for.
+const MAX_ANSWERS: usize = 8;
+/// Comparing records reads through a whole community, so it costs more than
+/// fetching a few of them.
+const COMPARE_UNITS: u32 = 10;
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 #[derive(Serialize, Deserialize)]
@@ -98,6 +106,8 @@ pub struct Member {
     torrents: Option<Torrents>,
     timing: Timing,
     joined: Mutex<HashMap<RecordId, Arc<Joined>>>,
+    limiter: Limiter<Source>,
+    answers: Semaphore,
 }
 
 fn topic(community: &RecordId) -> String {
@@ -131,7 +141,16 @@ impl Member {
         torrents: Option<Torrents>,
         timing: Timing,
     ) -> Self {
-        Self { home, me, network, torrents, timing, joined: Mutex::default() }
+        Self {
+            home,
+            me,
+            network,
+            torrents,
+            timing,
+            joined: Mutex::default(),
+            limiter: Limiter::default(),
+            answers: Semaphore::new(MAX_ANSWERS),
+        }
     }
 
     pub fn network(&self) -> &Network {
@@ -172,7 +191,7 @@ impl Member {
     /// the records out.
     async fn watch(&self) {
         let mut advertised = HashMap::new();
-        let mut shared = HashSet::new();
+        let mut shared = HashMap::new();
         loop {
             if let Err(error) = self.watch_once(&mut advertised).await {
                 tracing::warn!(%error, "could not read the community folders");
@@ -259,9 +278,19 @@ impl Member {
         partners
     }
 
+    /// Waits for the sender's turn. Fails if it has asked for far too much.
+    async fn admit(&self, from: Sender, units: u32) -> Result<()> {
+        let wait = self.limiter.charge(from.source(), units, Instant::now());
+        tokio::time::sleep(wait.with_context(|| format!("{} asks for too much", from.peer))?).await;
+        Ok(())
+    }
+
     async fn handle(&self, event: Incoming) -> Result<()> {
         match event {
-            Incoming::Connected(peer) => {
+            Incoming::Connected(from) => {
+                let peer = from.peer;
+                // Reconnecting over and over makes this peer do work too.
+                self.admit(from, COMPARE_UNITS).await?;
                 // Let both sides finish introducing themselves.
                 tokio::time::sleep(Duration::from_millis(500)).await;
                 for (id, _) in self.all_joined() {
@@ -272,8 +301,14 @@ impl Member {
                 }
             }
             Incoming::Direct(_) => {}
-            Incoming::Message { topic: name, bytes, verdict } => _ = verdict.send(self.message(&name, &bytes)),
-            Incoming::Request { protocol, bytes, reply, .. } => {
+            Incoming::Message { from, topic: name, bytes, verdict } => {
+                // Whatever is turned away here still arrives with the next sync.
+                self.admit(from, 1).await?;
+                _ = verdict.send(self.message(&name, &bytes));
+            }
+            Incoming::Request { from, protocol, bytes, reply } => {
+                self.admit(from, if protocol == Protocol::Sync { COMPARE_UNITS } else { 1 }).await?;
+                let _turn = self.answers.acquire().await?;
                 let answer = match protocol {
                     Protocol::Card => self.answer_card(&bytes),
                     Protocol::Sync => self.answer_sync(&bytes),
@@ -343,8 +378,8 @@ impl Member {
             FetchRequest::Segment { community, sha256, offset } => {
                 let joined = self.joined(&community).context("not a member")?;
                 let path = joined.with(|r| -> Result<_> {
-                    let name = r.folder().segments()?.into_iter().find(|n| n.ends_with(&format!("_{sha256}.jsonl")));
-                    Ok(r.folder().segment_path(&name.context("no such segment here")?))
+                    let name = r.shareable().into_iter().find(|n| n.ends_with(&format!("_{sha256}.jsonl")));
+                    Ok(r.folder().segment_path(name.context("no such segment here")?))
                 })?;
                 block_in_place(|| {
                     let mut file = File::open(path)?;
@@ -399,6 +434,7 @@ impl Member {
                 }
             }
         }
+        joined.with(|r| r.mark_online(Time::now()))?;
         if added > 0 {
             tracing::info!(%peer, added, "synced");
         }
@@ -501,18 +537,29 @@ impl Member {
         }
     }
 
-    /// Offers history files over BitTorrent as they appear.
-    async fn share_segments(&self, shared: &mut HashSet<PathBuf>) -> Result<()> {
+    /// Offers history files over BitTorrent as they appear, and stops offering
+    /// those that turn out to hold records of listed accounts. `shared` maps
+    /// each file on offer to its infohash.
+    async fn share_segments(&self, shared: &mut HashMap<(RecordId, String), String>) -> Result<()> {
         let Some(torrents) = &self.torrents else { return Ok(()) };
-        for (id, _) in self.all_joined() {
-            let folder = self.home.folder(&id);
-            for path in folder.segments()?.iter().map(|name| folder.segment_path(name)) {
-                if !shared.contains(&path) {
-                    let infohash = torrents.share(&path).await?;
-                    tracing::info!(%infohash, "sharing a history file");
-                    shared.insert(path);
-                }
+        let mut wanted = HashSet::new();
+        for (id, joined) in self.all_joined() {
+            wanted
+                .extend(joined.with(|r| r.shareable().into_iter().map(|name| (id, name.clone())).collect::<Vec<_>>()));
+        }
+        for file in &wanted {
+            if !shared.contains_key(file) {
+                let infohash = torrents.share(&self.home.folder(&file.0).segment_path(&file.1)).await?;
+                tracing::info!(%infohash, "sharing a history file");
+                shared.insert(file.clone(), infohash);
             }
+        }
+        let unwanted: Vec<_> = shared.keys().filter(|file| !wanted.contains(file)).cloned().collect();
+        for file in unwanted {
+            let infohash = &shared[&file];
+            torrents.unshare(infohash).await?;
+            tracing::info!(%infohash, "no longer sharing a history file");
+            shared.remove(&file);
         }
         Ok(())
     }
@@ -543,7 +590,7 @@ impl Member {
         info: &SegmentInfo,
         peers: Vec<SocketAddr>,
         limit: Duration,
-    ) -> Result<usize> {
+    ) -> Result<Adopted> {
         let torrents = self.torrents.as_ref().context("BitTorrent is switched off")?;
         ensure!(info.bytes <= MAX_SEGMENT, "the history file is too large");
         let name = info.file_name();
@@ -556,7 +603,7 @@ impl Member {
 
     /// Downloads one segment from a member over the same connection as posts.
     /// Works when BitTorrent is blocked or both sides are behind routers.
-    pub async fn fetch_directly(&self, community: &RecordId, info: &SegmentInfo, peer: Peer) -> Result<usize> {
+    pub async fn fetch_directly(&self, community: &RecordId, info: &SegmentInfo, peer: Peer) -> Result<Adopted> {
         ensure!(info.bytes <= MAX_SEGMENT, "the history file is too large");
         let mut bytes = Vec::new();
         while (bytes.len() as u64) < info.bytes {
@@ -569,7 +616,7 @@ impl Member {
         self.store_segment(community, info, &bytes)
     }
 
-    fn store_segment(&self, community: &RecordId, info: &SegmentInfo, bytes: &[u8]) -> Result<usize> {
+    fn store_segment(&self, community: &RecordId, info: &SegmentInfo, bytes: &[u8]) -> Result<Adopted> {
         let joined = self.joined(community).context("not a member")?;
         joined.with(|r| r.adopt(info, bytes, Time::now()))
     }

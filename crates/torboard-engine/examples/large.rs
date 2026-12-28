@@ -47,7 +47,7 @@ fn main() -> anyhow::Result<()> {
         assert!(matches!(community.insert(record, now)?, Outcome::Added(_)));
     }
     let lines: Vec<_> = lines.iter().map(String::as_str).collect();
-    let bytes = replica.folder().append(0, &lines)?;
+    let bytes = replica.folder().append("recent.jsonl", 0, &lines)?;
     println!("{count} records, {} MiB", bytes >> 20);
 
     let timed = Instant::now();

@@ -8,7 +8,8 @@
 //!   segments/<from>_<to>_<hash>.jsonl
 //!   manifests/<publisher>.json
 //!   settings.json                  this person's blocks, follows and lists
-//!   seen.json                      when each account was first seen here
+//!   arrivals.jsonl                 when each record arrived here
+//!   seen.json                      days online, and when accounts were first seen
 //! ```
 //!
 //! Several programs can use one folder at a time. Each takes the community's
@@ -84,6 +85,7 @@ impl Folder {
         fs::create_dir_all(self.0.join("segments"))?;
         fs::create_dir_all(self.0.join("manifests"))?;
         if !self.0.join("genesis.json").exists() {
+            self.replace("arrivals.jsonl", b"")?;
             self.replace("genesis.json", format!("{genesis}\n").as_bytes())?;
         }
         Ok(())
@@ -103,10 +105,10 @@ impl Folder {
         Ok(fs::read_to_string(self.0.join("genesis.json"))?.trim_end().to_owned())
     }
 
-    /// Whole lines of `recent.jsonl` from byte `from`, and where they end. A
-    /// line cut short by a crash is left out.
-    pub fn recent(&self, from: u64) -> io::Result<(Vec<String>, u64)> {
-        let mut file = match File::open(self.0.join("recent.jsonl")) {
+    /// Whole lines of a file from byte `from`, and where they end. A line cut
+    /// short by a crash is left out.
+    pub fn read_lines(&self, name: &str, from: u64) -> io::Result<(Vec<String>, u64)> {
+        let mut file = match File::open(self.0.join(name)) {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok((Vec::new(), 0)),
             file => file?,
         };
@@ -118,14 +120,18 @@ impl Folder {
         Ok((lines, from + whole as u64))
     }
 
-    pub fn recent_len(&self) -> u64 {
-        fs::metadata(self.0.join("recent.jsonl")).map_or(0, |m| m.len())
+    pub fn has(&self, name: &str) -> bool {
+        self.0.join(name).exists()
+    }
+
+    pub fn len_of(&self, name: &str) -> u64 {
+        fs::metadata(self.0.join(name)).map_or(0, |m| m.len())
     }
 
     /// Adds lines at byte `at`, which must be the end of the last whole line.
     /// Anything after it is the remains of a crash and is overwritten.
-    pub fn append(&self, at: u64, lines: &[&str]) -> io::Result<u64> {
-        let path = self.0.join("recent.jsonl");
+    pub fn append(&self, name: &str, at: u64, lines: &[&str]) -> io::Result<u64> {
+        let path = self.0.join(name);
         let mut file = OpenOptions::new().create(true).truncate(false).write(true).open(path)?;
         file.set_len(at)?;
         file.seek(SeekFrom::Start(at))?;
@@ -208,13 +214,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let folder = Home::open(dir.path()).unwrap().folder(&RecordId([1; 32]));
         folder.create("{}").unwrap();
-        let end = folder.append(0, &["one", "two"]).unwrap();
+        let end = folder.append("recent.jsonl", 0, &["one", "two"]).unwrap();
         let path = folder.path().join("recent.jsonl");
         fs::write(&path, format!("{}thr", fs::read_to_string(&path).unwrap())).unwrap();
 
-        let (lines, at) = folder.recent(0).unwrap();
+        let (lines, at) = folder.read_lines("recent.jsonl", 0).unwrap();
         assert_eq!((lines, at), (vec!["one".to_owned(), "two".to_owned()], end));
-        folder.append(at, &["four"]).unwrap();
+        folder.append("recent.jsonl", at, &["four"]).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "one\ntwo\nfour\n");
     }
 

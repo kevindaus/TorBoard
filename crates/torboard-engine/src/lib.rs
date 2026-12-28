@@ -1,5 +1,6 @@
 //! Joins the rules, the files and the network into a working community member.
 
+pub mod limit;
 pub mod link;
 pub mod member;
 pub mod replica;

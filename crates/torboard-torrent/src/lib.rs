@@ -142,6 +142,11 @@ impl Torrents {
         Ok(folder.join(name))
     }
 
+    /// Stops sharing a file and leaves it where it is.
+    pub async fn unshare(&self, infohash: &str) -> Result<()> {
+        self.session.delete(infohash.try_into()?, false).await
+    }
+
     /// Stops a download and deletes its files from the downloads folder.
     pub async fn forget(&self, infohash: &str) -> Result<()> {
         self.session.delete(infohash.try_into()?, true).await?;
@@ -194,7 +199,9 @@ mod tests {
         assert_eq!(fs::read_to_string(&got).unwrap(), contents);
         b.forget(&infohash).await.unwrap();
         assert!(!got.exists());
+        a.unshare(&infohash).await.unwrap();
         assert!(path.exists());
+        assert!(b.fetch(wanted(contents.len() as u64), peer(), Duration::from_secs(2)).await.is_err());
     }
 
     #[tokio::test(flavor = "multi_thread")]
