@@ -45,12 +45,13 @@ pub struct Session {
     pub incoming: mpsc::Receiver<Incoming>,
 }
 
+/// The account of the command-line tool, which keeps its key in a file.
 pub fn my_id(home: &Home) -> Result<Option<AccountId>> {
     Ok(home.secret("account.key")?.map(|s| Account::from_secret(&s).id()))
 }
 
 impl Session {
-    pub async fn start(home: &Home, connect: &Connect, role: Role) -> Result<Self> {
+    pub async fn start(home: &Home, me: Option<AccountId>, connect: &Connect, role: Role) -> Result<Self> {
         let mut key: [u8; 32] = rand::random();
         let (port, public, torrent_port, timing) = match role {
             Role::Visitor => (0, vec![], 0, Timing::default()),
@@ -86,7 +87,7 @@ impl Session {
             device: connect.only_device.clone(),
         })
         .await?;
-        let member = Arc::new(Member::new(home.clone(), my_id(home)?, network, Some(torrents), timing));
+        let member = Arc::new(Member::new(home.clone(), me, network, Some(torrents), timing));
         member.load().await?;
         for peer in &connect.peers {
             if let Err(error) = member.network().dial(peer.clone()).await {

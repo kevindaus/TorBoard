@@ -25,7 +25,7 @@ fn main() -> anyhow::Result<()> {
         nonce: "1".into(),
     };
     let start = Time(1_700_000_000);
-    let replica = Replica::found(&home, &accounts[0], genesis, start)?;
+    let replica = Replica::found(&home, &accounts[0], genesis, start, &false.into())?;
     let id = replica.community.id;
     let mut community = Community::new(&replica.folder().genesis()?)?;
     let mut lines = Vec::new();

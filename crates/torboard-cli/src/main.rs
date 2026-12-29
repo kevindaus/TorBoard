@@ -9,6 +9,7 @@ use std::{
     io::Write,
     net::SocketAddr,
     path::PathBuf,
+    sync::atomic::AtomicBool,
     time::{Duration, Instant},
 };
 use torboard_core::{
@@ -273,7 +274,7 @@ async fn main() -> Result<()> {
         }
         Command::Ref(command) => reference(&home, command),
         Command::Discover { start, depth, connect } => {
-            let session = Session::start(&home, &connect.options(), Role::Visitor).await?;
+            let session = Session::start(&home, my_id(&home)?, &connect.options(), Role::Visitor).await?;
             let limits = Limits { max_depth: depth, ..Default::default() };
             let hints = start.peers.iter().chain(&connect.peer).cloned().collect();
             let graph = session.member.discover(start.community, hints, limits).await;
@@ -372,11 +373,11 @@ async fn community(home: &Home, command: CommunityCommand) -> Result<()> {
             if join_minutes > 0 {
                 eprintln!("solving the founder's puzzle, about {join_minutes} minutes");
             }
-            let replica = Replica::found(home, &account, genesis, Time::now())?;
+            let replica = Replica::found(home, &account, genesis, Time::now(), &AtomicBool::new(false))?;
             println!("torboard:{}", replica.community.id);
         }
         CommunityCommand::Join { link, connect } => {
-            let session = Session::start(home, &connect.options(), Role::Visitor).await?;
+            let session = Session::start(home, my_id(home)?, &connect.options(), Role::Visitor).await?;
             let hints: Vec<_> = link.peers.iter().chain(&connect.peer).cloned().collect();
             let added = session.member.join(&link.community, &hints).await?;
             let replica = open(home, &link)?;
@@ -477,7 +478,7 @@ async fn fetch(
 ) -> Result<()> {
     let id = link.community;
     let held = home.folder(&id).segments()?;
-    let session = Session::start(home, &connect.options(), Role::Visitor).await?;
+    let session = Session::start(home, my_id(home)?, &connect.options(), Role::Visitor).await?;
     let hints: Vec<_> = link.peers.iter().chain(&connect.peer).cloned().collect();
     let manifests = session.member.manifests(&id, &hints).await?;
     ensure!(!manifests.is_empty(), "nobody has published any history");
@@ -537,7 +538,7 @@ async fn run(home: &Home, connect: &Connect, role: Role) -> Result<()> {
         Role::Resident { port, public, .. } if !public.is_empty() && *port != 0 => Some(*port),
         _ => None,
     };
-    let Session { member, incoming } = Session::start(home, &connect.options(), role).await?;
+    let Session { member, incoming } = Session::start(home, my_id(home)?, &connect.options(), role).await?;
     if let Some(port) = member.torrents().and_then(|t| t.port()) {
         println!("sharing history over BitTorrent on port {port}");
     }

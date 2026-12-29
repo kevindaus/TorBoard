@@ -7,6 +7,10 @@ app=$1
 shift
 folder=$(mktemp -d)
 log=$folder/app.log
+# An account that has already agreed to go online, so that nothing needs a click.
+mkdir "$folder/data"
+printf '%064d\n' 7 >"$folder/data/account.key"
+echo '{"online": true}' >"$folder/data/app.json"
 TORBOARD_HOME=$folder/data "$app" 2>"$log" &
 pid=$!
 trap 'kill $pid 2>/dev/null || true' EXIT

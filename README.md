@@ -29,11 +29,11 @@ torboard run --peer <address>
 
 Creating a community takes about 5 minutes of computing, and so does an account's first post in one. Add `--join-minutes 0 --post-seconds 0` when creating a community just for testing. `torboard help` lists everything else.
 
-Everything is stored in `torboard-data` as plain text, apart from `account.key`, which must stay secret. This prototype keeps that key in an ordinary file. The app will use the operating system's credential store.
+Everything is stored in `torboard-data` as plain text, apart from `account.key`, which must stay secret. The command-line tool keeps that key in an ordinary file. The desktop app uses the operating system's password store.
 
 ## The desktop app
 
-The `app` folder holds the start of the desktop app. It opens a window, runs the same engine as the command-line tool and shows the communities on this computer. It cannot create accounts, join communities or show posts yet.
+The `app` folder holds the start of the desktop app. It runs the same engine as the command-line tool. You can create or restore an account, and create, join and invite people to communities. It cannot show or write posts yet.
 
 You need Rust, [Node.js](https://nodejs.org) 22 or newer, and [what Tauri needs](https://v2.tauri.app/start/prerequisites/) on your operating system.
 
@@ -44,7 +44,7 @@ npm run tauri dev     # try it
 npm run tauri build   # make an installer, in target/release/bundle
 ```
 
-It goes online as soon as it opens. Set `TORBOARD_HOME` to use the same folder as the command-line tool.
+It stays offline until you have an account and agree to go online. The account's 12 words are kept in the operating system's password store, or in a file if there is none and you allow it. Set `TORBOARD_HOME` to use another folder. If that folder has an account from the command-line tool, the app uses it.
 
 | Shortcut (⌘ instead of Ctrl on a Mac) | |
 |---|---|

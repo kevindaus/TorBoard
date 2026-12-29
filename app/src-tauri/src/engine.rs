@@ -1,44 +1,139 @@
-//! Runs the engine behind the window and tells the window how it is doing.
+//! Everything the window can ask for: the account, the communities and how the
+//! engine is doing. Nothing goes online until there is an account and its owner
+//! has read that others can see their IP address.
 
-use anyhow::{Context, Result};
-use serde::Serialize;
+use crate::keys::{self, Store};
+use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
-    fs::{File, TryLockError},
+    fs::{self, File, TryLockError},
+    net::{Ipv4Addr, UdpSocket},
     path::PathBuf,
-    sync::{Arc, OnceLock},
+    sync::{
+        Arc, Mutex, MutexGuard, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
+use tokio::{sync::Notify, time::timeout};
+use torboard_core::{Account, AccountId, RecordId, Time, record::Genesis};
 use torboard_engine::{
-    Connect, Member, Role, Session,
+    CommunityLink, Connect, Member, Replica, Role, Session,
     member::{Summary, Timing},
     session::my_id,
 };
+use torboard_net::{Address, Connection};
 use torboard_store::Home;
 
 /// Quitting should not wait long for the network.
 const STOP_WITHIN: Duration = Duration::from_secs(3);
+const JOIN_WITHIN: Duration = Duration::from_secs(90);
+/// Mistakes in a new community show up long before its puzzle is solved.
+const MISTAKES_WITHIN: Duration = Duration::from_millis(500);
+/// As long as nicknames in records may be.
+const MAX_NICKNAME: usize = 40;
+const INVITE_ADDRESSES: usize = 4;
+/// Members to try again the next time, for when nobody else can introduce them.
+const REMEMBERED: usize = 20;
+const REMEMBER_EVERY: Duration = Duration::from_secs(60);
+
+/// The agreed settings of a new community.
+const POST_SECONDS: u64 = 3;
+const JOIN_MINUTES: u64 = 5;
+const NEW_ACCOUNT_POSTS: u64 = 10;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Place {
+    #[default]
+    PasswordStore,
+    File,
+    /// `account.key`, made by the command-line tool. Its words were shown once
+    /// and are not kept.
+    Tool,
+}
+
+/// `app.json`: this app's own notes. Holds no secrets.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Saved {
+    account: Option<AccountId>,
+    nickname: String,
+    place: Place,
+    backed_up: bool,
+    /// The owner knows that others can see their IP address.
+    online: bool,
+    /// Stays the same, so that invite links keep working.
+    port: Option<u16>,
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(tag = "state", rename_all = "snake_case")]
-pub enum Status {
+#[serde(rename_all = "snake_case")]
+pub enum State {
     Starting,
-    Running {
-        /// Computers connected right now.
-        connected: usize,
-        /// The part of the account's ID that people compare. Empty without an account.
-        account: Option<String>,
-        folder: PathBuf,
-    },
-    Failed {
-        problem: String,
-    },
+    /// Offline until the owner has an account and agrees to go online.
+    SigningUp,
+    Running,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Me {
+    pub nickname: String,
+    /// The part of the account's ID that people compare.
+    pub tag: String,
+    pub backed_up: bool,
+    /// The words are in an ordinary file, for lack of a password store.
+    pub in_file: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Founding {
+    pub name: String,
+    pub problem: Option<String>,
+}
+
+/// All that the window shows.
+#[derive(Debug, Clone, Serialize)]
+pub struct View {
+    pub state: State,
+    pub problem: Option<String>,
+    pub folder: PathBuf,
+    pub me: Option<Me>,
+    /// Computers connected right now.
+    pub connected: usize,
+    pub communities: Vec<Summary>,
+    pub founding: Option<Founding>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Problem {
+    /// Saving the words in a file would work instead.
+    pub no_store: bool,
+    pub message: String,
+}
+
+impl From<anyhow::Error> for Problem {
+    fn from(error: anyhow::Error) -> Self {
+        Self { no_store: false, message: format!("{error:#}") }
+    }
+}
+
+struct Opened {
+    home: Home,
+    _lock: File,
 }
 
 pub struct Engine {
     folder: PathBuf,
+    store: Box<dyn Store>,
+    opened: OnceLock<Opened>,
+    saved: Mutex<Saved>,
+    changed: Notify,
     member: OnceLock<Arc<Member>>,
     problem: OnceLock<String>,
+    founding: Mutex<Option<(Founding, Arc<AtomicBool>)>>,
     seen: OnceLock<()>,
 }
 
@@ -48,17 +143,61 @@ fn only_one(home: &Home) -> Result<File> {
     let file = File::create(home.path().join("app.lock"))?;
     match file.try_lock() {
         Ok(()) => Ok(file),
-        Err(TryLockError::WouldBlock) => anyhow::bail!("TorBoard is already open in another window."),
+        Err(TryLockError::WouldBlock) => bail!("TorBoard is already open in another window."),
         Err(TryLockError::Error(error)) => Err(error.into()),
     }
 }
 
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn check_nickname(nickname: &str) -> Result<String> {
+    let nickname = nickname.trim();
+    ensure!(!nickname.is_empty(), "Choose a nickname.");
+    ensure!(nickname.chars().count() <= MAX_NICKNAME, "Use at most {MAX_NICKNAME} characters.");
+    ensure!(!nickname.chars().any(char::is_control), "Use ordinary characters.");
+    Ok(nickname.to_owned())
+}
+
+/// A port nobody is using. Prefers the one from last time.
+fn free_port(last: Option<u16>) -> Result<u16> {
+    let bind = |port| UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port)).and_then(|s| s.local_addr());
+    let found = match last.map(bind) {
+        Some(Ok(address)) => address,
+        _ => bind(0)?,
+    };
+    Ok(found.port())
+}
+
+/// Whether an address is worth putting in an invitation.
+fn invites(address: &Address) -> bool {
+    let text = address.to_string();
+    text.contains("/quic-v1") && !text.starts_with("/ip4/127.") && !text.starts_with("/ip6/::1/")
+}
+
+/// An address that says who should be there.
+fn lasting(connection: &Connection) -> String {
+    let address = connection.address.to_string();
+    if address.contains("/p2p/") { address } else { format!("{address}/p2p/{}", connection.peer) }
+}
+
 impl Engine {
-    pub fn new(folder: PathBuf) -> Self {
-        Self { folder, member: OnceLock::new(), problem: OnceLock::new(), seen: OnceLock::new() }
+    pub fn new(folder: PathBuf, store: Box<dyn Store>) -> Self {
+        Self {
+            folder,
+            store,
+            opened: OnceLock::new(),
+            saved: Mutex::default(),
+            changed: Notify::new(),
+            member: OnceLock::new(),
+            problem: OnceLock::new(),
+            founding: Mutex::default(),
+            seen: OnceLock::new(),
+        }
     }
 
-    /// Goes online and stays there until the app closes.
+    /// Waits until the owner is ready, then stays online until the app closes.
     pub async fn run(&self, connect: Connect) {
         let problem = match self.serve(connect).await {
             Ok(()) => "The network stopped.".to_owned(),
@@ -70,37 +209,300 @@ impl Engine {
 
     async fn serve(&self, connect: Connect) -> Result<()> {
         let home = Home::open(&self.folder).with_context(|| format!("Cannot use {}", self.folder.display()))?;
-        let _lock = only_one(&home)?;
+        let lock_file = only_one(&home)?;
+        let mut saved = match fs::read(self.folder.join("app.json")) {
+            Ok(bytes) => serde_json::from_slice(&bytes).context("app.json is damaged")?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Saved::default(),
+            Err(error) => return Err(error).context("cannot read app.json"),
+        };
+        if saved.account.is_none()
+            && let Some(id) = my_id(&home)?
+        {
+            saved = Saved { account: Some(id), place: Place::Tool, backed_up: true, ..saved };
+        }
+        *lock(&self.saved) = saved;
+        _ = self.opened.set(Opened { home: home.clone(), _lock: lock_file });
+
+        let me = loop {
+            let ready = self.changed.notified();
+            let saved = lock(&self.saved).clone();
+            if let (Some(me), true) = (saved.account, saved.online) {
+                break me;
+            }
+            ready.await;
+        };
+        let port = free_port(lock(&self.saved).port)?;
+        self.change(|saved| saved.port = Some(port))?;
         let sync_every = Timing::default().sync_every;
-        let role = Role::Resident { port: 0, public: vec![], sync_every, torrent_port: 0 };
-        let Session { member, incoming } = Session::start(&home, &connect, role).await?;
+        let role = Role::Resident { port, public: vec![], sync_every, torrent_port: 0 };
+        let Session { member, incoming } = Session::start(&home, Some(me), &connect, role).await?;
         _ = self.member.set(member.clone());
-        tokio::join!(member.clone().run(incoming), member.enter(None));
+        tokio::join!(member.clone().run(incoming), member.enter(None), self.stay_in_touch(&member));
         Ok(())
     }
 
-    pub async fn status(&self) -> Status {
-        if let Some(problem) = self.problem.get() {
-            return Status::Failed { problem: problem.clone() };
+    /// Remembers who this computer was connected to in `peers.json`, and dials
+    /// them again whenever it is alone.
+    async fn stay_in_touch(&self, member: &Member) {
+        let network = member.network();
+        let path = self.folder.join("peers.json");
+        let read = || fs::read(&path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok());
+        let mut known: Vec<String> = read().unwrap_or_default();
+        loop {
+            let connections = network.connections().await;
+            if connections.is_empty() {
+                let dial = |address: Address| async { _ = network.dial(address).await };
+                futures::future::join_all(known.iter().filter_map(|a| a.parse().ok()).map(dial)).await;
+            }
+            let mut now: Vec<_> = connections.iter().filter(|c| !c.relayed).map(lasting).collect();
+            now.extend(known.iter().cloned());
+            let mut seen = HashSet::new();
+            now.retain(|address| seen.insert(address.clone()));
+            now.truncate(REMEMBERED);
+            if now != known {
+                known = now;
+                if let Err(error) = fs::write(&path, serde_json::to_vec_pretty(&known).unwrap_or_default()) {
+                    tracing::warn!(%error, "could not remember other members");
+                }
+            }
+            // Someone may just have been reached, so look again soon.
+            let wait = if connections.is_empty() { REMEMBER_EVERY / 6 } else { REMEMBER_EVERY };
+            tokio::time::sleep(wait).await;
         }
-        let Some(member) = self.member.get() else { return Status::Starting };
-        if self.seen.set(()).is_ok() {
+    }
+
+    fn home(&self) -> Result<&Home> {
+        Ok(&self.opened.get().context("TorBoard is still starting.")?.home)
+    }
+
+    fn member(&self) -> Result<&Arc<Member>> {
+        self.member.get().context("TorBoard is not online yet.")
+    }
+
+    /// Changes `app.json`, on disk first.
+    fn change(&self, change: impl FnOnce(&mut Saved)) -> Result<()> {
+        let mut saved = lock(&self.saved);
+        let mut next = saved.clone();
+        change(&mut next);
+        let path = self.folder.join("app.json");
+        let new = path.with_extension("new");
+        fs::write(&new, serde_json::to_vec_pretty(&next)?)?;
+        fs::rename(&new, &path)?;
+        *saved = next;
+        drop(saved);
+        self.changed.notify_one();
+        Ok(())
+    }
+
+    pub async fn view(&self) -> View {
+        let member = self.member.get();
+        let saved = lock(&self.saved).clone();
+        let problem = self.problem.get().cloned();
+        let state = if problem.is_some() {
+            State::Failed
+        } else if member.is_some() {
+            State::Running
+        } else if self.opened.get().is_some() && (saved.account.is_none() || !saved.online) {
+            State::SigningUp
+        } else {
+            State::Starting
+        };
+        if state == State::Running && self.seen.set(()).is_ok() {
             // The test on each operating system waits for this line.
             tracing::info!("the window is connected to the running engine");
         }
-        let account = Home::open(&self.folder).ok().and_then(|home| my_id(&home).ok().flatten());
-        // Two computers can have several connections between them.
-        let peers: HashSet<_> = member.network().connections().await.into_iter().map(|c| c.peer).collect();
-        Status::Running { connected: peers.len(), account: account.map(|id| id.tag()), folder: self.folder.clone() }
+        let connected = match member {
+            // Two computers can have several connections between them.
+            Some(m) => m.network().connections().await.into_iter().map(|c| c.peer).collect::<HashSet<_>>().len(),
+            None => 0,
+        };
+        View {
+            state,
+            problem,
+            folder: self.folder.clone(),
+            me: saved.account.map(|id| Me {
+                nickname: saved.nickname,
+                tag: id.tag(),
+                backed_up: saved.backed_up,
+                in_file: saved.place == Place::File,
+            }),
+            connected,
+            communities: member.map(|m| m.communities()).unwrap_or_default(),
+            founding: lock(&self.founding).as_ref().map(|(founding, _)| founding.clone()),
+        }
     }
 
-    pub fn communities(&self) -> Vec<Summary> {
-        self.member.get().map(|m| m.communities()).unwrap_or_default()
+    /// Makes a new account.
+    pub fn create_account(&self, nickname: &str, in_file: bool) -> Result<(), Problem> {
+        let (account, words) = Account::create();
+        self.keep_account(account.id(), nickname, &words, in_file, false)
+    }
+
+    /// Brings back an account from its 12 words.
+    pub fn restore_account(&self, nickname: &str, words: &str, in_file: bool) -> Result<(), Problem> {
+        let account = Account::recover(words).context("Those are not the 12 words of an account. Check each one.")?;
+        let words = words.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+        self.keep_account(account.id(), nickname, &words, in_file, true)
+    }
+
+    fn keep_account(
+        &self,
+        id: AccountId,
+        nickname: &str,
+        words: &str,
+        in_file: bool,
+        backed_up: bool,
+    ) -> Result<(), Problem> {
+        self.home()?;
+        let nickname = check_nickname(nickname)?;
+        if lock(&self.saved).account.is_some() {
+            return Err(anyhow::anyhow!("There is already an account here.").into());
+        }
+        let place = if in_file {
+            keys::save_file(&self.folder, words)?;
+            Place::File
+        } else {
+            // Read back, because an account whose key was not kept is lost.
+            let kept = self.store.save(&id, words).and_then(|()| self.store.load(&id));
+            match kept {
+                Ok(kept) if kept == words => {}
+                failed => {
+                    let why = failed.err().map_or("it did not keep the key".into(), |e| format!("{e:#}"));
+                    tracing::warn!(why, "the password store does not work");
+                    let message = format!("This computer’s password store is not available ({why}).");
+                    return Err(Problem { no_store: true, message });
+                }
+            }
+            Place::PasswordStore
+        };
+        Ok(self.change(|saved| *saved = Saved { account: Some(id), nickname, place, backed_up, ..saved.clone() })?)
+    }
+
+    pub fn words(&self) -> Result<String> {
+        let saved = lock(&self.saved).clone();
+        let id = saved.account.context("There is no account yet.")?;
+        match saved.place {
+            Place::PasswordStore => self.store.load(&id).context("Cannot read this computer’s password store"),
+            Place::File => keys::load_file(&self.folder),
+            Place::Tool => bail!("The command-line tool showed this account’s words once and did not keep them."),
+        }
+    }
+
+    pub fn confirm_backup(&self) -> Result<()> {
+        self.change(|saved| saved.backed_up = true)
+    }
+
+    pub fn go_online(&self) -> Result<()> {
+        self.change(|saved| saved.online = true)
+    }
+
+    fn account(&self) -> Result<Account> {
+        let saved = lock(&self.saved).clone();
+        let account = match saved.place {
+            Place::Tool => Account::from_secret(&self.home()?.secret("account.key")?.context("account.key is gone")?),
+            _ => Account::recover(&self.words()?)?,
+        };
+        ensure!(Some(account.id()) == saved.account, "The stored key belongs to another account.");
+        Ok(account)
+    }
+
+    /// Starts making a community, which takes minutes of computing. Returns
+    /// once it is under way.
+    pub async fn found(self: &Arc<Self>, name: &str, description: &str) -> Result<()> {
+        self.found_with(name, description, JOIN_MINUTES).await
+    }
+
+    async fn found_with(self: &Arc<Self>, name: &str, description: &str, join_minutes: u64) -> Result<()> {
+        self.member()?;
+        let home = self.home()?.clone();
+        let (name, description) = (name.trim().to_owned(), description.trim().to_owned());
+        let mut nonce = [0; 16];
+        getrandom::fill(&mut nonce)?;
+        let cancel = Arc::new(AtomicBool::new(false));
+        {
+            let mut founding = lock(&self.founding);
+            ensure!(!founding.as_ref().is_some_and(|(f, _)| f.problem.is_none()), "Another community is being made.");
+            *founding = Some((Founding { name: name.clone(), problem: None }, cancel.clone()));
+        }
+        let engine = self.clone();
+        let work = tokio::task::spawn_blocking(move || {
+            let result = engine.account().and_then(|account| {
+                let genesis = Genesis {
+                    name,
+                    description,
+                    founder: account.id(),
+                    post_seconds: POST_SECONDS,
+                    join_minutes,
+                    new_account_posts_per_day: NEW_ACCOUNT_POSTS,
+                    forked_from: None,
+                    nonce: hex::encode(nonce),
+                };
+                Replica::found(&home, &account, genesis, Time::now(), &cancel).map(drop)
+            });
+            let mut founding = lock(&engine.founding);
+            match &result {
+                Err(error) if !cancel.load(Ordering::Relaxed) => {
+                    if let Some((founding, _)) = founding.as_mut() {
+                        founding.problem = Some(format!("{error:#}"));
+                    }
+                }
+                _ => *founding = None,
+            }
+            result
+        });
+        match timeout(MISTAKES_WITHIN, work).await {
+            Ok(done) => {
+                let result = done?;
+                if result.is_err() {
+                    *lock(&self.founding) = None;
+                }
+                result
+            }
+            Err(_) => Ok(()),
+        }
+    }
+
+    /// Stops making a community, or puts away the message that it failed.
+    pub fn cancel_founding(&self) {
+        let mut founding = lock(&self.founding);
+        if let Some((state, cancel)) = founding.as_ref() {
+            cancel.store(true, Ordering::Relaxed);
+            if state.problem.is_some() {
+                *founding = None;
+            }
+        }
+    }
+
+    pub async fn join(&self, link: &str) -> Result<RecordId> {
+        let link: CommunityLink =
+            link.trim().parse().ok().context("That is not a community link. It starts with “torboard:”.")?;
+        let member = self.member()?;
+        if member.communities().iter().any(|c| c.id == link.community) {
+            return Ok(link.community);
+        }
+        let joined = timeout(JOIN_WITHIN, member.join(&link.community, &link.peers)).await;
+        if let Err(why) = joined.map_err(anyhow::Error::from).flatten() {
+            tracing::warn!(%why, "could not join");
+            bail!(
+                "Nobody who has this community answered. Ask the person who sent the link to keep TorBoard open, then try again."
+            );
+        }
+        Ok(link.community)
+    }
+
+    /// A link that brings others to a community, with this computer's
+    /// addresses in it.
+    pub async fn invite(&self, community: RecordId) -> Result<String> {
+        let mut peers: Vec<_> = self.member()?.network().addresses().await.into_iter().filter(invites).collect();
+        peers.sort_by_key(ToString::to_string);
+        peers.truncate(INVITE_ADDRESSES);
+        Ok(CommunityLink { community, peers }.to_string())
     }
 
     pub async fn stop(&self) {
+        self.cancel_founding();
         if let Some(torrents) = self.member.get().and_then(|m| m.torrents()) {
-            _ = tokio::time::timeout(STOP_WITHIN, torrents.stop()).await;
+            _ = timeout(STOP_WITHIN, torrents.stop()).await;
         }
     }
 }
@@ -108,80 +510,189 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use torboard_core::{Account, Time, record::Genesis};
-    use torboard_engine::Replica;
+    use std::{collections::HashMap, path::Path};
 
-    /// Nothing in these tests goes beyond this computer.
-    fn alone() -> Connect {
-        Connect { dht: false, local: false, ..Default::default() }
+    #[derive(Default)]
+    struct Memory(Mutex<HashMap<AccountId, String>>);
+
+    impl Store for Memory {
+        fn save(&self, account: &AccountId, words: &str) -> Result<()> {
+            lock(&self.0).insert(*account, words.into());
+            Ok(())
+        }
+        fn load(&self, account: &AccountId) -> Result<String> {
+            lock(&self.0).get(account).cloned().context("nothing here")
+        }
     }
 
-    fn start(folder: &std::path::Path) -> Arc<Engine> {
-        let engine = Arc::new(Engine::new(folder.into()));
+    struct Broken;
+
+    impl Store for Broken {
+        fn save(&self, _: &AccountId, _: &str) -> Result<()> {
+            bail!("locked")
+        }
+        fn load(&self, _: &AccountId) -> Result<String> {
+            bail!("locked")
+        }
+    }
+
+    /// Nothing in these tests goes beyond this computer.
+    fn start(folder: &Path, store: impl Store + 'static) -> Arc<Engine> {
+        let engine = Arc::new(Engine::new(folder.into(), Box::new(store)));
         let running = engine.clone();
-        tokio::spawn(async move { running.run(alone()).await });
+        let alone = Connect { dht: false, local: false, ..Default::default() };
+        tokio::spawn(async move { running.run(alone).await });
         engine
     }
 
-    async fn settled(engine: &Engine) -> Status {
+    async fn until(engine: &Engine, done: impl Fn(&View) -> bool) -> View {
         for _ in 0..200 {
-            match engine.status().await {
-                Status::Starting => tokio::time::sleep(Duration::from_millis(50)).await,
-                status => return status,
+            let view = engine.view().await;
+            if done(&view) {
+                return view;
             }
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        panic!("still starting after 10 seconds");
+        panic!("still waiting after 10 seconds: {:?}", engine.view().await);
+    }
+
+    async fn online(folder: &Path, nickname: &str) -> Arc<Engine> {
+        let engine = start(folder, Memory::default());
+        until(&engine, |v| v.state == State::SigningUp).await;
+        engine.create_account(nickname, false).unwrap();
+        engine.go_online().unwrap();
+        until(&engine, |v| v.state == State::Running).await;
+        engine
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn shows_a_community_made_by_the_command_line_tool() {
+    async fn stays_offline_until_the_owner_agrees() {
         let folder = tempfile::tempdir().unwrap();
-        let engine = start(folder.path());
-        assert!(matches!(settled(&engine).await, Status::Running { account: None, .. }));
-        assert_eq!(engine.communities(), []);
+        let engine = start(folder.path(), Memory::default());
+        until(&engine, |v| v.state == State::SigningUp).await;
+        assert!(engine.create_account("  ", false).is_err());
+        engine.create_account(" kevin ", false).unwrap();
+        assert!(engine.create_account("again", false).is_err());
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let view = engine.view().await;
+        assert_eq!(view.state, State::SigningUp);
+        let me = view.me.unwrap();
+        assert_eq!((me.nickname.as_str(), me.backed_up, me.in_file), ("kevin", false, false));
+        assert!(!folder.path().join("network.key").exists());
 
-        let home = Home::open(folder.path()).unwrap();
-        let (account, _) = Account::create();
-        home.save_secret("account.key", &account.secret()).unwrap();
-        let genesis = Genesis {
-            name: "Linux".into(),
-            description: "All about Linux".into(),
-            founder: account.id(),
-            post_seconds: 0,
-            join_minutes: 0,
-            new_account_posts_per_day: 10,
-            forked_from: None,
-            nonce: "00".repeat(16),
-        };
-        Replica::found(&home, &account, genesis, Time::now()).unwrap();
-        for _ in 0..100 {
-            if !engine.communities().is_empty() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
+        engine.go_online().unwrap();
+        until(&engine, |v| v.state == State::Running).await;
+        let words = engine.words().unwrap();
+        assert_eq!(words.split(' ').count(), 12);
+        for file in ["app.json", "network.key"] {
+            assert!(!fs::read_to_string(folder.path().join(file)).unwrap().contains(&words));
         }
-        assert_eq!(engine.communities()[0].name, "Linux");
-        let Status::Running { account: shown, .. } = engine.status().await else { panic!("stopped") };
-        assert_eq!(shown, Some(account.id().tag()));
+        engine.confirm_backup().unwrap();
+        assert!(engine.view().await.me.unwrap().backed_up);
+        engine.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn words_bring_an_account_back_on_another_computer() {
+        let (first, second) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let old = start(first.path(), Memory::default());
+        until(&old, |v| v.state == State::SigningUp).await;
+        old.create_account("kevin", false).unwrap();
+        let new = start(second.path(), Memory::default());
+        until(&new, |v| v.state == State::SigningUp).await;
+        assert!(new.restore_account("kevin", "one two three", false).is_err());
+        new.restore_account("kevin", &old.words().unwrap().to_uppercase(), false).unwrap();
+        let (old, new) = (old.view().await.me.unwrap(), new.view().await.me.unwrap());
+        assert_eq!(old.tag, new.tag);
+        assert!(new.backed_up);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_missing_password_store_is_never_hidden() {
+        let folder = tempfile::tempdir().unwrap();
+        let engine = start(folder.path(), Broken);
+        until(&engine, |v| v.state == State::SigningUp).await;
+        assert!(engine.create_account("kevin", false).unwrap_err().no_store);
+        assert!(engine.view().await.me.is_none());
+        engine.create_account("kevin", true).unwrap();
+        assert!(engine.view().await.me.unwrap().in_file);
+        assert_eq!(engine.account().unwrap().id().tag(), engine.view().await.me.unwrap().tag);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_account_from_the_command_line_tool_is_used() {
+        let folder = tempfile::tempdir().unwrap();
+        let (account, _) = Account::create();
+        Home::open(folder.path()).unwrap().save_secret("account.key", &account.secret()).unwrap();
+        let engine = start(folder.path(), Broken);
+        let view = until(&engine, |v| v.state == State::SigningUp).await;
+        assert_eq!(view.me.unwrap().tag, account.id().tag());
+        assert_eq!(engine.account().unwrap().id(), account.id());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn one_member_makes_a_community_and_another_joins_it() {
+        let (first, second) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (kevin, mara) = tokio::join!(online(first.path(), "kevin"), online(second.path(), "mara"));
+        assert!(kevin.found_with("", "", 0).await.is_err());
+        assert_eq!(kevin.view().await.founding, None);
+        kevin.found_with("Linux", "All about Linux", 0).await.unwrap();
+        let view = until(&kevin, |v| !v.communities.is_empty()).await;
+        let id = view.communities[0].id;
+
+        assert!(mara.join("not a link").await.is_err());
+        // Invitations leave out this address, which only works on one computer.
+        let peers = kevin.member().unwrap().network().addresses().await;
+        let peers = peers.into_iter().filter(|a| a.to_string().starts_with("/ip4/127.")).collect();
+        assert_eq!(mara.join(&CommunityLink { community: id, peers }.to_string()).await.unwrap(), id);
+        assert_eq!(mara.view().await.communities[0].name, "Linux");
+        assert!(kevin.invite(id).await.unwrap().starts_with(&format!("torboard:{id}")));
+        kevin.stop().await;
+        mara.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn members_find_each_other_again_after_a_restart() {
+        let (first, second) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (kevin, mara) = tokio::join!(online(first.path(), "kevin"), online(second.path(), "mara"));
+        let peers = kevin.member().unwrap().network().addresses().await;
+        let address = peers.iter().find(|a| a.to_string().starts_with("/ip4/127.")).unwrap();
+        // As if left behind by an earlier run.
+        let third = tempfile::tempdir().unwrap();
+        fs::write(third.path().join("peers.json"), serde_json::to_vec(&[address.to_string()]).unwrap()).unwrap();
+        let again = online(third.path(), "rin").await;
+        until(&again, |v| v.connected == 1).await;
+        assert_eq!(mara.view().await.connected, 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn making_a_community_can_be_stopped() {
+        let folder = tempfile::tempdir().unwrap();
+        let engine = online(folder.path(), "kevin").await;
+        engine.found_with("Linux", "", 120).await.unwrap();
+        assert_eq!(engine.view().await.founding.unwrap().name, "Linux");
+        assert!(engine.found_with("Another", "", 0).await.is_err());
+        engine.cancel_founding();
+        until(&engine, |v| v.founding.is_none()).await;
+        assert!(engine.view().await.communities.is_empty());
         engine.stop().await;
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_second_app_in_the_same_folder_says_so() {
         let folder = tempfile::tempdir().unwrap();
-        let first = start(folder.path());
-        assert!(matches!(settled(&first).await, Status::Running { .. }));
-        let second = start(folder.path());
-        let Status::Failed { problem } = settled(&second).await else { panic!("two apps are running") };
-        assert!(problem.contains("already open"), "{problem}");
-        first.stop().await;
+        let first = start(folder.path(), Memory::default());
+        until(&first, |v| v.state == State::SigningUp).await;
+        let second = start(folder.path(), Memory::default());
+        let view = until(&second, |v| v.state == State::Failed).await;
+        assert!(view.problem.unwrap().contains("already open"));
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_folder_that_cannot_be_used_is_reported() {
         let folder = tempfile::tempdir().unwrap();
         let file = folder.path().join("file");
-        std::fs::write(&file, "").unwrap();
-        assert!(matches!(settled(&start(&file)).await, Status::Failed { .. }));
+        fs::write(&file, "").unwrap();
+        until(&start(&file, Memory::default()), |v| v.state == State::Failed).await;
     }
 }

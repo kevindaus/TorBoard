@@ -39,7 +39,8 @@ impl Member {
             forked_from: None,
             nonce: "1".into(),
         };
-        let replica = Replica::found(&Home::open(dir.path()).unwrap(), &account, genesis, START).unwrap();
+        let replica =
+            Replica::found(&Home::open(dir.path()).unwrap(), &account, genesis, START, &false.into()).unwrap();
         Self { account, replica, dir }
     }
 

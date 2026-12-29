@@ -34,7 +34,7 @@ async fn a_flood_from_one_computer_leaves_room_for_others() {
         forked_from: None,
         nonce: "1".into(),
     };
-    let community = Replica::found(&home, &account, genesis, Time::now()).unwrap().community.id;
+    let community = Replica::found(&home, &account, genesis, Time::now(), &false.into()).unwrap().community.id;
     let (network, incoming) = start(1);
     let member = Arc::new(Member::new(home, None, network, None, Timing::default()));
     member.load().await.unwrap();

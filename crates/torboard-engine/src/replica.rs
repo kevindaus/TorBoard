@@ -102,10 +102,10 @@ pub struct Replica {
 }
 
 impl Replica {
-    /// Creates a community. Solves the joining puzzle first.
-    pub fn found(home: &Home, account: &Account, genesis: Genesis, now: Time) -> Result<Self> {
-        let record =
-            Community::found(genesis, account, now, &AtomicBool::new(false))?.context("the puzzle was cancelled")?;
+    /// Creates a community. Solves the joining puzzle first, and fails if
+    /// `cancel` is set before that is done.
+    pub fn found(home: &Home, account: &Account, genesis: Genesis, now: Time, cancel: &AtomicBool) -> Result<Self> {
+        let record = Community::found(genesis, account, now, cancel)?.context("the puzzle was cancelled")?;
         Self::join(home, &record.line, Some(account.id()), now)
     }
 

@@ -2,20 +2,76 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod engine;
+mod keys;
 
-use engine::{Engine, Status};
+use engine::{Engine, Problem, View};
 use std::{path::PathBuf, sync::Arc};
 use tauri::{Manager, RunEvent, State};
-use torboard_engine::{Connect, member::Summary};
+use torboard_core::RecordId;
+use torboard_engine::Connect;
 
-#[tauri::command]
-async fn status(engine: State<'_, Arc<Engine>>) -> Result<Status, ()> {
-    Ok(engine.status().await)
+type App<'a> = State<'a, Arc<Engine>>;
+
+/// Runs work that waits for the disk or the password store.
+async fn wait<T: Send + 'static>(
+    app: App<'_>,
+    work: impl FnOnce(&Engine) -> Result<T, Problem> + Send + 'static,
+) -> Result<T, Problem> {
+    let engine = app.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || work(&engine))
+        .await
+        .map_err(|e| Problem::from(anyhow::Error::from(e)))?
 }
 
 #[tauri::command]
-async fn communities(engine: State<'_, Arc<Engine>>) -> Result<Vec<Summary>, ()> {
-    Ok(engine.communities())
+async fn view(app: App<'_>) -> Result<View, ()> {
+    Ok(app.view().await)
+}
+
+#[tauri::command]
+async fn create_account(app: App<'_>, nickname: String, in_file: bool) -> Result<(), Problem> {
+    wait(app, move |e| e.create_account(&nickname, in_file)).await
+}
+
+#[tauri::command]
+async fn restore_account(app: App<'_>, nickname: String, words: String, in_file: bool) -> Result<(), Problem> {
+    wait(app, move |e| e.restore_account(&nickname, &words, in_file)).await
+}
+
+#[tauri::command]
+async fn words(app: App<'_>) -> Result<String, Problem> {
+    wait(app, |e| Ok(e.words()?)).await
+}
+
+#[tauri::command]
+async fn confirm_backup(app: App<'_>) -> Result<(), Problem> {
+    wait(app, |e| Ok(e.confirm_backup()?)).await
+}
+
+#[tauri::command]
+async fn go_online(app: App<'_>) -> Result<(), Problem> {
+    wait(app, |e| Ok(e.go_online()?)).await
+}
+
+#[tauri::command]
+async fn create_community(app: App<'_>, name: String, description: String) -> Result<(), Problem> {
+    Ok(app.found(&name, &description).await?)
+}
+
+#[tauri::command]
+async fn cancel_community(app: App<'_>) -> Result<(), ()> {
+    app.cancel_founding();
+    Ok(())
+}
+
+#[tauri::command]
+async fn join_community(app: App<'_>, link: String) -> Result<RecordId, Problem> {
+    Ok(app.join(&link).await?)
+}
+
+#[tauri::command]
+async fn invite(app: App<'_>, community: RecordId) -> Result<String, Problem> {
+    Ok(app.invite(community).await?)
 }
 
 /// The usual Mac menu, except that ⌘W is left to the window's own tabs.
@@ -47,14 +103,25 @@ fn main() {
     #[cfg(target_os = "macos")]
     let builder = builder.menu(menu);
     let app = builder
-        .invoke_handler(tauri::generate_handler![status, communities])
+        .invoke_handler(tauri::generate_handler![
+            view,
+            create_account,
+            restore_account,
+            words,
+            confirm_backup,
+            go_online,
+            create_community,
+            cancel_community,
+            join_community,
+            invite
+        ])
         .setup(|app| {
             // The same variable as the command-line tool, so both can share a folder.
             let folder = match std::env::var_os("TORBOARD_HOME") {
                 Some(folder) => PathBuf::from(folder),
                 None => app.path().app_local_data_dir()?,
             };
-            let engine = Arc::new(Engine::new(folder));
+            let engine = Arc::new(Engine::new(folder, Box::new(keys::System)));
             app.manage(engine.clone());
             tauri::async_runtime::spawn(async move { engine.run(Connect::default()).await });
             Ok(())
