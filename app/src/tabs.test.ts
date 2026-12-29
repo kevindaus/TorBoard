@@ -3,12 +3,15 @@ import { useTabs } from "./tabs";
 
 const key = (key: string, more: KeyboardEventInit = {}) =>
   new KeyboardEvent("keydown", { key, ctrlKey: true, ...more });
-const shown = ({ tabs, at }: ReturnType<typeof useTabs>) => [tabs.value.map((t) => t.community ?? "home"), at.value];
+const shown = ({ tabs, at }: ReturnType<typeof useTabs>) => [
+  tabs.value.map((t) => t.here.community ?? "home"),
+  at.value,
+];
 
 function three() {
   const t = useTabs();
-  t.add("a");
-  t.add("b");
+  t.add({ community: "a" });
+  t.add({ community: "b" });
   return t;
 }
 
@@ -57,4 +60,26 @@ test("a Mac uses the Command key, and other keys are left alone", () => {
   expect(t.tabs.value).toHaveLength(2);
   expect(t.press(key("c"), false)).toBe(false);
   expect(t.press(key("t", { altKey: true }), false)).toBe(false);
+});
+
+test("each tab goes back and forward on its own", () => {
+  const t = useTabs();
+  const at = () => t.current.value.here.mainTopic ?? t.current.value.here.community;
+  t.go({ community: "a" });
+  t.go({ community: "a", mainTopic: "tea" });
+  t.go({ community: "a", mainTopic: "tea" });
+  t.press(key("ArrowLeft", { ctrlKey: false, altKey: true }), false);
+  expect(at()).toBe("a");
+  t.add({ community: "b" });
+  t.back();
+  expect(at()).toBe("b");
+  t.close();
+  t.press(key("]", { ctrlKey: false, metaKey: true }), true);
+  expect(at()).toBe("tea");
+  t.back();
+  t.back();
+  expect(at()).toBeUndefined();
+  t.go({ community: "c" });
+  t.forward();
+  expect(at()).toBe("c");
 });

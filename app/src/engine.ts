@@ -8,6 +8,69 @@ export interface Community {
   description: string;
   topics: number;
   replies: number;
+  /** Grows with every change to what there is to read. */
+  records: number;
+}
+
+export interface MainTopic {
+  name: string;
+  description: string;
+  posts: number;
+}
+
+export interface Author {
+  nickname: string;
+  tag: string;
+  /** Two different histories are signed with this account's key. */
+  split: boolean;
+}
+
+export interface Card {
+  id: string;
+  author: Author;
+  main_topic: string | null;
+  title: string;
+  excerpt: string;
+  time: string;
+  latest: string;
+  replies: number;
+  withdrawn: boolean;
+}
+
+export type Sort = "latest_reply" | "newest";
+
+export interface Query {
+  main_topic: string | null;
+  sort: Sort;
+  limit: number;
+  show_hidden: boolean;
+}
+
+export interface Posts {
+  cards: Card[];
+  total: number;
+  hidden: number;
+}
+
+export interface Entry {
+  id: string;
+  author: Author;
+  time: string;
+  text: string;
+  /** What it said before its author edited it. */
+  original: string | null;
+  withdrawn: boolean;
+  /** Why the reader does not want to see it. */
+  hidden: string | null;
+  /** What it answers, if not the post itself. Empty if that is hidden or missing. */
+  quote: { nickname: string; text: string } | null;
+}
+
+export interface Whole {
+  title: string;
+  main_topic: string | null;
+  /** The post, then its replies by time. */
+  entries: Entry[];
 }
 
 export interface Me {
@@ -50,3 +113,6 @@ export const createCommunity = (name: string, description: string) => invoke("cr
 export const cancelCommunity = () => invoke("cancel_community");
 export const joinCommunity = (link: string) => invoke<string>("join_community", { link });
 export const getInvite = (community: string) => invoke<string>("invite", { community });
+export const getMainTopics = (community: string) => invoke<MainTopic[]>("main_topics", { community });
+export const getPosts = (community: string, query: Query) => invoke<Posts>("posts", { community, query });
+export const getWhole = (community: string, post: string) => invoke<Whole>("whole", { community, post });

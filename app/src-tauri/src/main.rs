@@ -8,7 +8,10 @@ use engine::{Engine, Problem, View};
 use std::{path::PathBuf, sync::Arc};
 use tauri::{Manager, RunEvent, State};
 use torboard_core::RecordId;
-use torboard_engine::Connect;
+use torboard_engine::{
+    Connect,
+    reading::{MainTopic, Posts, Query, Whole},
+};
 
 type App<'a> = State<'a, Arc<Engine>>;
 
@@ -74,6 +77,21 @@ async fn invite(app: App<'_>, community: RecordId) -> Result<String, Problem> {
     Ok(app.invite(community).await?)
 }
 
+#[tauri::command]
+async fn main_topics(app: App<'_>, community: RecordId) -> Result<Vec<MainTopic>, Problem> {
+    wait(app, move |e| Ok(e.main_topics(community)?)).await
+}
+
+#[tauri::command]
+async fn posts(app: App<'_>, community: RecordId, query: Query) -> Result<Posts, Problem> {
+    wait(app, move |e| Ok(e.posts(community, &query)?)).await
+}
+
+#[tauri::command]
+async fn whole(app: App<'_>, community: RecordId, post: RecordId) -> Result<Whole, Problem> {
+    wait(app, move |e| Ok(e.whole(community, post)?)).await
+}
+
 /// The usual Mac menu, except that ⌘W is left to the window's own tabs.
 #[cfg(target_os = "macos")]
 fn menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
@@ -113,7 +131,10 @@ fn main() {
             create_community,
             cancel_community,
             join_community,
-            invite
+            invite,
+            main_topics,
+            posts,
+            whole
         ])
         .setup(|app| {
             // The same variable as the command-line tool, so both can share a folder.

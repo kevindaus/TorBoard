@@ -1,13 +1,17 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, useTemplateRef, watch } from "vue";
 import AddCommunity from "./AddCommunity.vue";
 import Avatar from "./Avatar.vue";
 import BackupWords from "./BackupWords.vue";
 import Dialog from "./Dialog.vue";
-import { asProblem, cancelCommunity, getView, type View } from "./engine";
+import { asProblem, cancelCommunity, getView, type Sort, type View } from "./engine";
 import Invite from "./Invite.vue";
+import MainTopics from "./MainTopics.vue";
+import PostList from "./PostList.vue";
+import PostThread from "./PostThread.vue";
 import SignUp from "./SignUp.vue";
-import { useTabs } from "./tabs";
+import { useTabs, type Place } from "./tabs";
+import { count } from "./text";
 
 const REFRESH_MS = 2000;
 const COLORS = ["#2f6f9f", "#7a4fa3", "#a8443f", "#94620f", "#3d7a4a", "#8a5136", "#5b5fa8", "#9a3f72"];
@@ -23,9 +27,11 @@ const view = ref<View>({
 });
 const communities = computed(() => view.value.communities);
 const dialog = ref<"add" | "backup" | "invite">();
-const { tabs, at, current, add, close, press } = useTabs();
+const { tabs, at, current, add, go, back, forward, close, press } = useTabs();
+const here = computed(() => current.value.here);
+const sort = ref<Sort>("latest_reply");
 const find = (id?: string) => communities.value.find((c) => c.id === id);
-const open = computed(() => find(current.value.community));
+const open = computed(() => find(here.value.community));
 
 const mac = navigator.platform.startsWith("Mac");
 const shortcut = (key: string) => (mac ? `⌘${key}` : `Ctrl+${key}`);
@@ -42,14 +48,31 @@ const network = computed(() => {
   return connected ? `Connected to ${count(connected, "computer")}` : "Looking for others";
 });
 
-function count(n: number, thing: string) {
-  return `${n.toLocaleString()} ${thing}${n === 1 ? "" : "s"}`;
-}
-
 function initials(name: string) {
   const words = name.trim().split(/\s+/);
   const letters = words.length > 1 ? words.slice(0, 2).map((w) => [...w][0]) : [...(words[0] ?? "")].slice(0, 2);
   return letters.join("");
+}
+
+const name = (place: Place) => place.post?.title ?? place.mainTopic ?? find(place.community)?.name ?? "Home";
+
+// Going back to a list returns the reader to the same spot in it. The list has
+// to load first, and until then its position means nothing.
+const main = useTemplateRef("main");
+let placed = true;
+watch(
+  () => here.value,
+  () => {
+    placed = false;
+    if (!here.value.community) nextTick(ready);
+  },
+);
+function ready() {
+  if (main.value) main.value.scrollTop = here.value.scroll ?? 0;
+  placed = true;
+}
+function onScroll() {
+  if (placed && main.value) here.value.scroll = main.value.scrollTop;
 }
 
 const color = (id: string) => COLORS[parseInt(id.slice(0, 2), 16) % COLORS.length];
@@ -71,12 +94,12 @@ async function refresh() {
 async function joined(id: string) {
   dialog.value = undefined;
   await refresh();
-  current.value.community = id;
+  go({ community: id });
 }
 
 function creating() {
   dialog.value = undefined;
-  current.value.community = undefined;
+  go({});
   refresh();
 }
 
@@ -100,13 +123,7 @@ onUnmounted(() => {
   <SignUp v-if="view.state === 'signing_up'" :me="view.me" @changed="refresh" />
   <template v-else>
     <nav class="rail" aria-label="Communities">
-      <button
-        class="tile home"
-        :class="{ on: !open }"
-        aria-label="Home"
-        title="Home"
-        @click="current.community = undefined"
-      >
+      <button class="tile home" :class="{ on: !open }" aria-label="Home" title="Home" @click="go({})">
         <svg width="26" height="26" viewBox="0 0 28 28" aria-hidden="true">
           <path d="M3 5h22v13H14l-6 6v-6H3z" fill="currentColor" />
           <path class="lines" d="M8 10h12M8 14h7" stroke-width="2" />
@@ -117,12 +134,12 @@ onUnmounted(() => {
         v-for="c in communities"
         :key="c.id"
         class="tile"
-        :class="{ on: c.id === current.community }"
+        :class="{ on: c.id === here.community }"
         :style="{ background: color(c.id) }"
         :aria-label="c.name"
         :title="c.name"
-        @click="current.community = c.id"
-        @click.middle="add(c.id)"
+        @click="go({ community: c.id })"
+        @click.middle="add({ community: c.id })"
       >
         {{ initials(c.name) }}
       </button>
@@ -139,7 +156,10 @@ onUnmounted(() => {
 
     <aside>
       <h2>{{ open?.name ?? "TorBoard" }}</h2>
-      <p class="muted about">{{ open?.description || (open ? "No description." : "A forum with no server.") }}</p>
+      <div class="about">
+        <p class="muted">{{ open ? open.description : "A forum with no server." }}</p>
+        <MainTopics v-if="open" :key="open.id" :community="open" :place="here" @go="go" @add="add" />
+      </div>
       <footer>
         <p role="status"><span class="dot" :class="view.state" />{{ network }}</p>
         <p v-if="view.me" class="who">
@@ -156,7 +176,7 @@ onUnmounted(() => {
       <div class="tabs">
         <div v-for="(tab, n) in tabs" :key="tab.key" class="tab" :class="{ on: n === at }" @click.middle="close(n)">
           <button class="name" :aria-current="n === at ? 'page' : undefined" @click="at = n">
-            {{ find(tab.community)?.name ?? "Home" }}
+            {{ name(tab.here) }}
           </button>
           <button
             class="x"
@@ -173,22 +193,51 @@ onUnmounted(() => {
         Your account has no backup. If this computer breaks, it’s gone.
         <button @click="dialog = 'backup'">Back it up now</button>
       </p>
-      <main>
+      <header>
+        <button
+          aria-label="Back"
+          :title="`Back (${mac ? '⌘[' : 'Alt+←'})`"
+          :disabled="!current.past.length"
+          @click="back"
+        >
+          ←
+        </button>
+        <button
+          aria-label="Forward"
+          :title="`Forward (${mac ? '⌘]' : 'Alt+→'})`"
+          :disabled="!current.future.length"
+          @click="forward"
+        >
+          →
+        </button>
+        <strong>{{ here.post ? (open?.name ?? "") : name(here) }}</strong>
+        <button v-if="open" class="button" @click="dialog = 'invite'">Invite people</button>
+      </header>
+      <main ref="main" @scroll.passive="onScroll">
         <template v-if="view.state === 'failed'">
           <h1>TorBoard could not start</h1>
           <p role="alert">{{ view.problem }}</p>
           <p class="muted">Close the app and open it again to retry.</p>
         </template>
         <h1 v-else-if="view.state === 'starting'">Starting…</h1>
-        <template v-else-if="open">
-          <h1>{{ open.name }}</h1>
-          <p>
-            {{ count(open.topics, "post") }} and {{ open.replies.toLocaleString() }}
-            {{ open.replies === 1 ? "reply" : "replies" }} on this computer.
-          </p>
-          <p class="muted">Reading and writing them here comes in the next version.</p>
-          <button class="button go" @click="dialog = 'invite'">Invite people</button>
-        </template>
+        <PostThread
+          v-else-if="open && here.post"
+          :key="`${current.key} ${here.post.id}`"
+          :community="open"
+          :post="here.post.id"
+          @go="go"
+          @ready="ready"
+        />
+        <PostList
+          v-else-if="open"
+          :key="`${current.key} ${open.id} ${here.mainTopic}`"
+          v-model:sort="sort"
+          :community="open"
+          :place="here"
+          @go="go"
+          @add="add"
+          @ready="ready"
+        />
         <template v-else>
           <h1>{{ communities.length ? "Your communities" : "Welcome to TorBoard" }}</h1>
           <div v-if="view.founding" class="card" role="status">
@@ -210,8 +259,8 @@ onUnmounted(() => {
             v-for="c in communities"
             :key="c.id"
             class="card"
-            @click="current.community = c.id"
-            @click.middle="add(c.id)"
+            @click="go({ community: c.id })"
+            @click.middle="add({ community: c.id })"
           >
             <strong>{{ c.name }}</strong>
             <span v-if="c.description">{{ c.description }}</span>

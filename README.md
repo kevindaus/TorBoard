@@ -14,7 +14,8 @@ alias torboard=target/release/torboard
 
 torboard account create
 torboard community create "Linux" --description "All about Linux"
-torboard topic <community> --nick kevin --title "Hello" "The first post"
+torboard main-topic <community> "Kernel" --description "What runs underneath"
+torboard topic <community> --nick kevin --main Kernel --title "Hello" "The first post"
 torboard run --port 4001
 ```
 
@@ -33,7 +34,7 @@ Everything is stored in `torboard-data` as plain text, apart from `account.key`,
 
 ## The desktop app
 
-The `app` folder holds the start of the desktop app. It runs the same engine as the command-line tool. You can create or restore an account, and create, join and invite people to communities. It cannot show or write posts yet.
+The `app` folder holds the start of the desktop app. It runs the same engine as the command-line tool. You can create or restore an account, create, join and invite people to communities, and read them, also without internet. It cannot write posts yet, so use the command-line tool for that.
 
 You need Rust, [Node.js](https://nodejs.org) 22 or newer, and [what Tauri needs](https://v2.tauri.app/start/prerequisites/) on your operating system.
 
@@ -51,6 +52,7 @@ It stays offline until you have an account and agree to go online. The account's
 | Ctrl+T, Ctrl+W | New tab, close tab |
 | Ctrl+Shift+T | Reopen the last closed tab |
 | Ctrl+Tab, Ctrl+Shift+Tab (Ctrl on a Mac too) | Next tab, previous tab |
+| Alt+←, Alt+→ (⌘[, ⌘] on a Mac) | Back, forward |
 | Ctrl+1 to Ctrl+8, Ctrl+9 | That tab, the last tab |
 
 Pull requests build the app on Windows, macOS and Linux and check that it opens.

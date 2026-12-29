@@ -13,11 +13,15 @@ pub const VERSION: u32 = 1;
 pub const MAX_BODY: usize = 16 * 1024;
 /// A body plus room for the header and signature.
 pub const MAX_LINE: usize = MAX_BODY + 2 * 1024;
+/// Characters in the name of a main topic.
+const MAX_MAIN_TOPIC: usize = 40;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     Genesis,
+    #[serde(rename = "main_topic")]
+    MainTopic,
     Topic,
     Post,
     Edit,
@@ -68,10 +72,22 @@ pub struct Genesis {
     pub nonce: String,
 }
 
+/// Suggests a subject to sort topics under. Any member can add one.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MainTopic {
+    pub name: String,
+    pub description: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Topic {
     pub nickname: String,
+    /// Named rather than linked, so that two members who add the same main
+    /// topic share it. Left out for a topic that belongs to none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub main_topic: Option<String>,
     pub title: String,
     pub text: String,
     /// Always empty until file sharing exists.
@@ -140,6 +156,7 @@ pub struct BlockEntry {
 #[serde(untagged)]
 pub enum Body {
     Genesis(Genesis),
+    MainTopic(MainTopic),
     Topic(Topic),
     Post(Post),
     Edit(Edit),
@@ -153,6 +170,7 @@ impl Body {
     pub fn kind(&self) -> Kind {
         match self {
             Self::Genesis(_) => Kind::Genesis,
+            Self::MainTopic(_) => Kind::MainTopic,
             Self::Topic(_) => Kind::Topic,
             Self::Post(_) => Kind::Post,
             Self::Edit(_) => Kind::Edit,
@@ -169,6 +187,7 @@ impl Body {
         }
         Ok(match kind {
             Kind::Genesis => Self::Genesis(typed(value)?),
+            Kind::MainTopic => Self::MainTopic(typed(value)?),
             Kind::Topic => Self::Topic(typed(value)?),
             Kind::Post => Self::Post(typed(value)?),
             Kind::Edit => Self::Edit(typed(value)?),
@@ -189,8 +208,13 @@ impl Body {
                     g.post_seconds <= 600 && g.join_minutes <= 120 && (1..=1000).contains(&g.new_account_posts_per_day);
                 ensure(limits, "a community setting is out of range")
             }
+            Self::MainTopic(m) => {
+                label(&m.name, MAX_MAIN_TOPIC)?;
+                text(&m.description, false)
+            }
             Self::Topic(t) => {
                 label(&t.nickname, 40)?;
+                t.main_topic.iter().try_for_each(|name| label(name, MAX_MAIN_TOPIC))?;
                 label(&t.title, 200)?;
                 text(&t.text, true)?;
                 ensure(t.files.is_empty(), "files are not supported yet")

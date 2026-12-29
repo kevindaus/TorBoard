@@ -1,32 +1,74 @@
 import { computed, ref } from "vue";
 
+/** What a tab shows: Home, a community, one of its main topics, or one post. */
+export interface Place {
+  community?: string;
+  mainTopic?: string;
+  post?: { id: string; title: string };
+  /** How much of the list was opened, and how far down the reader was. */
+  shown?: number;
+  scroll?: number;
+}
+
 export interface Tab {
   key: number;
-  /** The community on show. Home without one. */
-  community?: string;
+  here: Place;
+  past: Place[];
+  future: Place[];
 }
 
 /** Closed tabs that can be brought back. */
 const REMEMBERED = 25;
+/** Steps back that each tab keeps. */
+const PAST = 100;
+
+const same = (a: Place, b: Place) =>
+  a.community === b.community && a.mainTopic === b.mainTopic && a.post?.id === b.post?.id;
 
 export function useTabs() {
   let next = 0;
-  const make = (community?: string): Tab => ({ key: next++, community });
+  const make = (here: Place = {}): Tab => ({ key: next++, here, past: [], future: [] });
   const tabs = ref([make()]);
   const at = ref(0);
   const current = computed(() => tabs.value[at.value]!);
   const closed: { tab: Tab; at: number }[] = [];
 
-  function add(community?: string) {
-    tabs.value.splice(at.value + 1, 0, make(community));
+  function add(place?: Place) {
+    tabs.value.splice(at.value + 1, 0, make(place));
     at.value++;
+  }
+
+  /** Shows something else in this tab. */
+  function go(place: Place) {
+    const tab = current.value;
+    if (same(tab.here, place)) return;
+    tab.past.push(tab.here);
+    if (tab.past.length > PAST) tab.past.shift();
+    tab.future = [];
+    tab.here = place;
+  }
+
+  function back() {
+    const tab = current.value;
+    const place = tab.past.pop();
+    if (!place) return;
+    tab.future.push(tab.here);
+    tab.here = place;
+  }
+
+  function forward() {
+    const tab = current.value;
+    const place = tab.future.pop();
+    if (!place) return;
+    tab.past.push(tab.here);
+    tab.here = place;
   }
 
   /** The window always keeps one tab, so closing the last one shows Home. */
   function close(index = at.value) {
     const [tab] = tabs.value.splice(index, 1);
     if (!tab) return;
-    if (tab.community || tabs.value.length) closed.push({ tab, at: index });
+    if (tab.here.community || tabs.value.length) closed.push({ tab, at: index });
     if (closed.length > REMEMBERED) closed.shift();
     if (!tabs.value.length) tabs.value.push(make());
     if (index < at.value || at.value === tabs.value.length) at.value--;
@@ -45,8 +87,14 @@ export function useTabs() {
 
   /** Handles the shortcuts of common web browsers. Returns whether it was one. */
   function press(key: KeyboardEvent, mac: boolean): boolean {
-    if (key.altKey) return false;
     const name = key.key.toLowerCase();
+    if (key.altKey) {
+      if (mac || key.ctrlKey || key.metaKey || key.shiftKey) return false;
+      if (name === "arrowleft") back();
+      else if (name === "arrowright") forward();
+      else return false;
+      return true;
+    }
     if (name === "tab" && key.ctrlKey && !key.metaKey) {
       step(key.shiftKey ? -1 : 1);
       return true;
@@ -57,6 +105,8 @@ export function useTabs() {
       else add();
     } else if (key.shiftKey) return false;
     else if (name === "w") close();
+    else if (mac && name === "[") back();
+    else if (mac && name === "]") forward();
     else if (name === "9") at.value = tabs.value.length - 1;
     else if (/^[1-8]$/.test(name)) {
       if (+name <= tabs.value.length) at.value = +name - 1;
@@ -64,5 +114,5 @@ export function useTabs() {
     return true;
   }
 
-  return { tabs, at, current, add, close, reopen, press };
+  return { tabs, at, current, add, go, back, forward, close, reopen, press };
 }

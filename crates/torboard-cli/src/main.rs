@@ -15,7 +15,7 @@ use std::{
 use torboard_core::{
     Account, AccountId, Body, RecordId, Time,
     discover::Limits,
-    record::{BlockEntry, Blocklist, Edit, Genesis, Post, Reference, Retract, Topic},
+    record::{BlockEntry, Blocklist, Edit, Genesis, MainTopic, Post, Reference, Retract, Topic},
 };
 use torboard_engine::{CommunityLink, Replica, Role, Session, replica::Settings, segment, session::my_id};
 use torboard_net::Address;
@@ -39,6 +39,13 @@ enum Command {
     /// Create, join or list communities.
     #[command(subcommand)]
     Community(CommunityCommand),
+    /// Add a main topic, a subject to sort topics under.
+    MainTopic {
+        community: CommunityLink,
+        name: String,
+        #[arg(long, default_value = "")]
+        description: String,
+    },
     /// Start a topic.
     Topic {
         community: CommunityLink,
@@ -46,6 +53,9 @@ enum Command {
         nick: String,
         #[arg(long)]
         title: String,
+        /// The main topic it belongs to.
+        #[arg(long)]
+        main: Option<String>,
         text: String,
     },
     /// Answer a topic or a post.
@@ -249,9 +259,12 @@ async fn main() -> Result<()> {
     match cli.command {
         Command::Account(command) => account(&home, command),
         Command::Community(command) => community(&home, command).await,
-        Command::Topic { community, nick, title, text } => {
-            post(&home, &community, |_| Ok(Body::Topic(Topic { nickname: nick, title, text, files: vec![] })))
+        Command::MainTopic { community, name, description } => {
+            post(&home, &community, |_| Ok(Body::MainTopic(MainTopic { name, description })))
         }
+        Command::Topic { community, nick, title, main, text } => post(&home, &community, |_| {
+            Ok(Body::Topic(Topic { nickname: nick, main_topic: main, title, text, files: vec![] }))
+        }),
         Command::Reply { community, to, nick, text } => post(&home, &community, |replica| {
             let target = find(replica, &to)?;
             let topic = match &replica.community.get(&target).context("not found")?.body {

@@ -3,11 +3,12 @@
 use tempfile::TempDir;
 use torboard_core::{
     Account, Body, RecordId, Time,
-    record::{BlockEntry, Blocklist, Genesis, Post, Topic},
+    record::{BlockEntry, Blocklist, Edit, Genesis, MainTopic, Post, Topic},
     time::DAY,
 };
 use torboard_engine::{
     Replica,
+    reading::{Query, Sort},
     replica::{Adopted, Hidden},
     segment::describe,
     sync::{Asker, answer},
@@ -52,7 +53,8 @@ impl Member {
     }
 
     fn topic(&mut self, title: &str, now: Time) -> RecordId {
-        let body = Topic { nickname: "a".into(), title: title.into(), text: "x".into(), files: vec![] };
+        let body =
+            Topic { nickname: "a".into(), main_topic: None, title: title.into(), text: "x".into(), files: vec![] };
         self.replica.write(&self.account, Body::Topic(body), now).unwrap().id
     }
 
@@ -319,4 +321,69 @@ fn a_history_file_damaged_on_disk_is_set_aside_and_repaired() {
     assert!(path.with_extension("damaged").exists());
     b.pull(&a, START);
     assert_eq!(a.lines(), b.lines());
+}
+
+#[test]
+fn reading_sorts_quotes_and_hides() {
+    let mut a = Member::founder();
+    let mut b = Member::joins(&a, START);
+    let write = |m: &mut Member, body: Body, at: i64| {
+        let now = Time(START.0 + at);
+        m.replica.write(&m.account, body, now).unwrap().id
+    };
+    let post = |title: &str, main: Option<&str>| {
+        let main_topic = main.map(Into::into);
+        Body::Topic(Topic {
+            nickname: "a".into(),
+            main_topic,
+            title: title.into(),
+            text: "é".repeat(500),
+            files: vec![],
+        })
+    };
+    let reply = |topic, reply_to, text: &str| {
+        Body::Post(Post { nickname: "b".into(), topic, reply_to, text: text.into(), files: vec![] })
+    };
+    write(&mut a, Body::MainTopic(MainTopic { name: "Coffee".into(), description: "Beans".into() }), 1);
+    write(&mut a, Body::MainTopic(MainTopic { name: "Tea".into(), description: "".into() }), 2);
+    let old = write(&mut a, post("Old", Some("coffee")), 3);
+    let new = write(&mut a, post("New", None), 4);
+    b.pull(&a, START);
+    let first = write(&mut b, reply(old, old, "First"), 5);
+    let second = write(&mut b, reply(old, first, "Secnd"), 6);
+    write(&mut b, Body::Edit(Edit { target: second, text: "Second".into() }), 7);
+    a.pull(&b, START);
+
+    let names: Vec<_> = a.replica.main_topics().into_iter().map(|m| (m.name, m.description, m.posts)).collect();
+    assert_eq!(names, [("Coffee".into(), "Beans".into(), 1), ("Tea".into(), String::new(), 0)]);
+    let query = Query { limit: 10, ..Default::default() };
+    let ids = |query: &Query| a.replica.posts(query).cards.iter().map(|c| c.id).collect::<Vec<_>>();
+    assert_eq!(ids(&query), [old, new], "the latest reply comes first");
+    assert_eq!(ids(&Query { sort: Sort::Newest, ..query.clone() }), [new, old]);
+    assert_eq!(ids(&Query { main_topic: Some("COFFEE".into()), ..query.clone() }), [old]);
+    let short = a.replica.posts(&Query { limit: 1, ..query.clone() });
+    assert_eq!((short.cards.len(), short.total), (1, 2));
+    assert_eq!(short.cards[0].excerpt.chars().count(), 401);
+
+    let whole = a.replica.whole(&old).unwrap();
+    assert_eq!(whole.entries.len(), 3);
+    assert_eq!(whole.entries[1].quote, None);
+    assert_eq!(whole.entries[2].quote.as_ref().unwrap().text, "First");
+    assert_eq!((whole.entries[2].text.as_str(), whole.entries[2].original.as_deref()), ("Second", Some("Secnd")));
+    assert!(a.replica.whole(&first).is_none());
+
+    let blocked = b.account.id();
+    a.replica.change_settings(|s| _ = s.blocked.insert(blocked)).unwrap();
+    assert_eq!(
+        a.replica.posts(&query).cards.iter().map(|c| (c.id, c.replies)).collect::<Vec<_>>(),
+        [(new, 0), (old, 0)]
+    );
+    let whole = a.replica.whole(&old).unwrap();
+    assert!(whole.entries[0].hidden.is_none() && whole.entries[1].hidden.is_some());
+    assert_eq!(whole.entries[2].quote.as_ref().unwrap().text, "", "a quote does not reveal hidden text");
+    let author = a.account.id();
+    a.replica.change_settings(|s| _ = s.blocked.insert(author)).unwrap();
+    assert_eq!((a.replica.posts(&query).total, a.replica.posts(&query).hidden), (0, 2));
+    assert_eq!(a.replica.posts(&Query { show_hidden: true, ..query }).total, 2);
+    assert!(a.replica.main_topics().is_empty());
 }

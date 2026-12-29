@@ -21,6 +21,7 @@ use torboard_core::{Account, AccountId, RecordId, Time, record::Genesis};
 use torboard_engine::{
     CommunityLink, Connect, Member, Replica, Role, Session,
     member::{Summary, Timing},
+    reading::{MainTopic, Posts, Query, Whole},
     session::my_id,
 };
 use torboard_net::{Address, Connection};
@@ -497,6 +498,18 @@ impl Engine {
         peers.sort_by_key(ToString::to_string);
         peers.truncate(INVITE_ADDRESSES);
         Ok(CommunityLink { community, peers }.to_string())
+    }
+
+    pub fn main_topics(&self, community: RecordId) -> Result<Vec<MainTopic>> {
+        self.member()?.read(&community, Replica::main_topics)
+    }
+
+    pub fn posts(&self, community: RecordId, query: &Query) -> Result<Posts> {
+        self.member()?.read(&community, |r| r.posts(query))
+    }
+
+    pub fn whole(&self, community: RecordId, post: RecordId) -> Result<Whole> {
+        self.member()?.read(&community, |r| r.whole(&post))?.context("This post is not on this computer.")
     }
 
     pub async fn stop(&self) {

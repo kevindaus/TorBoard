@@ -52,7 +52,8 @@ fn show(message: &Message, split: bool) -> String {
     };
     let mut out = String::new();
     let indent = if let Some(title) = title {
-        _ = writeln!(out, "\n== {title}");
+        let main = if let Body::Topic(t) = &record.body { t.main_topic.as_deref() } else { None };
+        _ = writeln!(out, "\n== {title}{}", main.map(|m| format!(" ({m})")).unwrap_or_default());
         ""
     } else {
         "    "

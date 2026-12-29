@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { computed } from "vue";
+import { colorOf, digitsOf } from "./tag";
 
 // A pattern drawn from the account's tag. Nobody can choose their own.
 const { tag } = defineProps<{ tag: string }>();
 
-const COLORS = ["#6fd0c0", "#f0a07c", "#9cc4f5", "#e6cf6b", "#d5a6ef", "#f59db4", "#b9c0c7", "#a3d977"];
-const digits = computed(() => [...tag.replaceAll("-", "")].map((digit) => parseInt(digit, 16)));
-const color = computed(() => COLORS[digits.value[15]! % COLORS.length]);
+const digits = computed(() => digitsOf(tag));
+const color = computed(() => colorOf(tag));
 const path = computed(() => {
   let path = "";
   for (let y = 0; y < 5; y++) {

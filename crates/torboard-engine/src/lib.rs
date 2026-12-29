@@ -3,6 +3,7 @@
 pub mod limit;
 pub mod link;
 pub mod member;
+pub mod reading;
 pub mod replica;
 pub mod segment;
 pub mod session;

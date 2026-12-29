@@ -107,6 +107,8 @@ pub struct Summary {
     pub description: String,
     pub topics: usize,
     pub replies: usize,
+    /// Grows with every change to what there is to read.
+    pub records: usize,
 }
 
 pub struct Member {
@@ -180,11 +182,17 @@ impl Member {
                 description: r.community.genesis.description.clone(),
                 topics: r.community.count(Kind::Topic),
                 replies: r.community.count(Kind::Post),
+                records: r.community.len(),
             })
         };
         let mut found: Vec<_> = self.all_joined().into_iter().map(summary).collect();
         found.sort_by_cached_key(|s| (s.name.to_lowercase(), s.id));
         found
+    }
+
+    /// Looks something up in one community. Works without a connection.
+    pub fn read<T>(&self, community: &RecordId, look: impl FnOnce(&Replica) -> T) -> Result<T> {
+        Ok(self.joined(community).context("not a member")?.with(|r| look(r)))
     }
 
     /// Runs until the network stops.

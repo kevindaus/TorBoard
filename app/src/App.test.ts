@@ -2,7 +2,7 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import { afterEach, expect, test } from "vitest";
 import App from "./App.vue";
-import type { Community, View } from "./engine";
+import type { Card, Community, Entry, View } from "./engine";
 
 const running: View = {
   state: "running",
@@ -13,7 +13,14 @@ const running: View = {
   communities: [],
   founding: null,
 };
-const linux: Community = { id: "ab".repeat(32), name: "Linux", description: "Penguins", topics: 1, replies: 3 };
+const linux: Community = {
+  id: "ab".repeat(32),
+  name: "Linux",
+  description: "Penguins",
+  topics: 1,
+  replies: 3,
+  records: 9,
+};
 
 let app: VueWrapper | undefined;
 
@@ -22,7 +29,8 @@ type Answers = Record<string, (args: any) => unknown>;
 /** Mounts the app on a pretend engine. `answers` can change `view` as they go. */
 async function show(change: Partial<View>, answers: (view: View) => Answers = () => ({})) {
   const view = { ...running, ...change };
-  const known = answers(view);
+  const nothing = { main_topics: () => [], posts: () => ({ cards: [], total: 0, hidden: 0 }) };
+  const known: Answers = { ...nothing, ...answers(view) };
   mockIPC((command, args) => (command === "view" ? { ...view } : known[command]!(args)));
   app = mount(App);
   await flushPromises();
@@ -51,7 +59,8 @@ test("says so when there is nothing yet", async () => {
 test("opens a community from the list on the left", async () => {
   const app = await show({ communities: [linux] });
   await app.get("nav [aria-label=Linux]").trigger("click");
-  expect(app.get("main").text()).toContain("1 post and 3 replies");
+  await flushPromises();
+  expect(app.get("main").text()).toContain("No posts here yet");
 });
 
 test("opens and brings back tabs with browser shortcuts", async () => {
@@ -68,7 +77,7 @@ test("opens and brings back tabs with browser shortcuts", async () => {
   expect(names()).toEqual(["Home"]);
   await keys("T", true);
   expect(names()).toEqual(["Home", "Linux"]);
-  expect(app.get("main h1").text()).toBe("Linux");
+  expect(app.get(".page header strong").text()).toBe("Linux");
 });
 
 test("explains why the engine did not start", async () => {
@@ -80,6 +89,83 @@ test("shows names from other people as plain text", async () => {
   const app = await show({ communities: [{ ...linux, name: "<img src=x>" }] });
   expect(app.find("img").exists()).toBe(false);
   expect(app.text()).toContain("<img src=x>");
+});
+
+const author = { nickname: "mara", tag: "1f3a-9c2e-11d0-4b7c", split: false };
+const time = "2026-12-29T10:00:00Z";
+const card = (id: string, more: Partial<Card> = {}): Card => ({
+  ...{ id, author, main_topic: "Kernel", title: `Post ${id}`, excerpt: "Hello", time, latest: time },
+  ...{ replies: 0, withdrawn: false, ...more },
+});
+const entry = (id: string, more: Partial<Entry> = {}): Entry => ({
+  ...{ id, author, time, text: `Text ${id}`, original: null, withdrawn: false, hidden: null, quote: null, ...more },
+});
+
+test("reads a main topic, then a whole thread, then goes back", async () => {
+  const asked: unknown[] = [];
+  const app = await show({ communities: [linux] }, () => ({
+    main_topics: () => [{ name: "Kernel", description: "", posts: 1 }],
+    posts: ({ query }) => {
+      asked.push(query.main_topic);
+      return { cards: [card("a")], total: 1, hidden: 0 };
+    },
+    whole: ({ post }) => ({ title: `Post ${post}`, main_topic: "Kernel", entries: [entry("a"), entry("b")] }),
+  }));
+  await app.get("nav [aria-label=Linux]").trigger("click");
+  await flushPromises();
+  await app.findAll(".topics button")[1]!.trigger("click");
+  await flushPromises();
+  expect(asked).toEqual([null, "Kernel"]);
+  await app.get(".open").trigger("click");
+  await flushPromises();
+  expect(app.get("main h1").text()).toBe("Post a");
+  expect(app.get(".tab .name").text()).toBe("Post a");
+  expect(app.findAll(".message")).toHaveLength(2);
+  await app.get("[aria-label=Back]").trigger("click");
+  await flushPromises();
+  expect(app.get(".page header strong").text()).toBe("Kernel");
+});
+
+test("shows hidden, withdrawn and original texts only on request", async () => {
+  const entries = [
+    entry("a", { original: "<b>First try</b>" }),
+    entry("b", { hidden: "You blocked this account." }),
+    entry("c", { withdrawn: true }),
+  ];
+  const app = await show({ communities: [linux] }, () => ({
+    posts: () => ({ cards: [card("a")], total: 1, hidden: 0 }),
+    whole: () => ({ title: "Post a", main_topic: null, entries }),
+  }));
+  await app.get("nav [aria-label=Linux]").trigger("click");
+  await flushPromises();
+  await app.get(".open").trigger("click");
+  await flushPromises();
+  const text = () => app.get("main").text();
+  expect(text()).toContain("You blocked this account.");
+  expect(text()).toContain("Taken back by its author.");
+  for (const secret of ["Text b", "Text c", "First try"]) expect(text()).not.toContain(secret);
+  for (const button of app.findAll(".collapsed button")) await button.trigger("click");
+  await press("Edited");
+  for (const secret of ["Text b", "Text c", "<b>First try</b>"]) expect(text()).toContain(secret);
+});
+
+test("lists new posts as they arrive, and more when asked", async () => {
+  let total = 1;
+  const limits: number[] = [];
+  const app = await show({ communities: [linux] }, () => ({
+    posts: ({ query }) => {
+      limits.push(query.limit);
+      return { cards: [card("a")], total, hidden: 0 };
+    },
+  }));
+  await app.get("nav [aria-label=Linux]").trigger("click");
+  await flushPromises();
+  expect(app.text()).not.toContain("Show more");
+  total = 60;
+  (app.vm as any).view.communities = [{ ...linux, records: 10 }];
+  await flushPromises();
+  await press("Show more");
+  expect(limits).toEqual([50, 50, 100]);
 });
 
 const words = "one two three four five six seven eight nine ten eleven twelve".split(" ");
@@ -153,7 +239,7 @@ test("joins from a link and shows the community", async () => {
   await app.get("dialog form").trigger("submit");
   await flushPromises();
   expect(app.find("dialog").exists()).toBe(false);
-  expect(app.get("main h1").text()).toBe("Linux");
+  expect(app.get(".page header strong").text()).toBe("Linux");
 });
 
 test("shows a community being made, and can stop it", async () => {

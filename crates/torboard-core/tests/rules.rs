@@ -1,7 +1,8 @@
 use std::sync::atomic::AtomicBool;
 use torboard_core::{
     Account, Body, Community, Error, Outcome, Record, RecordId, Time,
-    record::{Edit, Genesis, Post, Reference, Retract, Topic},
+    community::same_name,
+    record::{Edit, Genesis, MainTopic, Post, Reference, Retract, Topic},
 };
 
 const NOW: Time = Time(1_798_000_000);
@@ -26,7 +27,13 @@ fn write(c: &Community, account: &Account, body: Body, now: Time) -> Record {
 }
 
 fn topic(text: &str) -> Body {
-    Body::Topic(Topic { nickname: "kevin".into(), title: "Hello".into(), text: text.into(), files: vec![] })
+    Body::Topic(Topic {
+        nickname: "kevin".into(),
+        main_topic: None,
+        title: "Hello".into(),
+        text: text.into(),
+        files: vec![],
+    })
 }
 
 fn reply(to: RecordId, text: &str) -> Body {
@@ -81,9 +88,16 @@ fn control_codes_and_files_are_refused() {
     };
     refuse(topic("\u{1b}[2Jcleared your terminal"));
     refuse(topic(&"x".repeat(17_000)));
-    let fake_name = Topic { nickname: "\u{202e}nivek".into(), title: "a".into(), text: "b".into(), files: vec![] };
+    let fake_name = Topic {
+        nickname: "\u{202e}nivek".into(),
+        main_topic: None,
+        title: "a".into(),
+        text: "b".into(),
+        files: vec![],
+    };
     refuse(Body::Topic(fake_name));
-    let file = Topic { nickname: "a".into(), title: "a".into(), text: "b".into(), files: vec!["x".into()] };
+    let file =
+        Topic { nickname: "a".into(), main_topic: None, title: "a".into(), text: "b".into(), files: vec!["x".into()] };
     refuse(Body::Topic(file));
 }
 
@@ -179,4 +193,32 @@ fn the_newest_reference_counts() {
     assert_eq!(c.references().len(), 1);
     add(&mut c, &kevin, link(false), NOW);
     assert_eq!(c.references().len(), 0);
+}
+
+#[test]
+fn main_topics_come_from_members_and_can_be_taken_back() {
+    let ((kevin, _), (ann, _)) = (Account::create(), Account::create());
+    let mut c = founded(&kevin, 0);
+    let main = |name: &str| Body::MainTopic(MainTopic { name: name.into(), description: "".into() });
+    add(&mut c, &kevin, main("Coffee"), NOW);
+    let mistake = add(&mut c, &ann, main("Cofee"), Time(NOW.0 + 1));
+    add(&mut c, &kevin, Body::Retract(Retract { target: mistake }), Time(NOW.0 + 2));
+    assert_eq!(c.main_topics().len(), 2, "only its author can take one back");
+    add(&mut c, &ann, Body::Retract(Retract { target: mistake }), Time(NOW.0 + 3));
+    assert_eq!(c.main_topics().iter().map(|(_, m)| m.name.as_str()).collect::<Vec<_>>(), ["Coffee"]);
+    assert_eq!(same_name(" Local  COFFEE "), same_name("local coffee"));
+
+    let inside = |main_topic: Option<String>| Topic {
+        nickname: "ann".into(),
+        main_topic,
+        title: "Beans".into(),
+        text: "Hi".into(),
+        files: vec![],
+    };
+    let with = write(&c, &ann, Body::Topic(inside(Some("Coffee".into()))), Time(NOW.0 + 4)).line;
+    assert!(with.contains("\"main_topic\":\"Coffee\""));
+    let without = write(&c, &ann, Body::Topic(inside(None)), Time(NOW.0 + 4)).line;
+    assert!(!without.contains("main_topic"));
+    let null = without.replacen("\"nickname\"", "\"main_topic\":null,\"nickname\"", 1);
+    assert_eq!(Record::parse(&null), Err(Error::NotCanonical));
 }

@@ -34,7 +34,7 @@ fn main() -> anyhow::Result<()> {
         let (account, now) = (&accounts[n as usize % accounts.len()], Time(start.0 + n * 60));
         let (nickname, text, files) = ("someone".into(), "word ".repeat(100), vec![]);
         let body = if n % 50 == 0 {
-            Body::Topic(Topic { nickname, title: format!("Topic {n}"), text, files })
+            Body::Topic(Topic { nickname, main_topic: None, title: format!("Topic {n}"), text, files })
         } else {
             Body::Post(Post { nickname, topic, reply_to: topic, text, files })
         };

@@ -2,7 +2,7 @@
 
 use crate::{
     Account, AccountId, Body, Error, Kind, Record, RecordId, Result, Time,
-    record::{Blocklist, Draft, Genesis, Reference},
+    record::{Blocklist, Draft, Genesis, MainTopic, Reference},
     time::DAY,
     work::EFFORT_PER_SECOND,
 };
@@ -42,6 +42,11 @@ pub struct Message {
 pub struct Thread {
     pub topic: Message,
     pub replies: Vec<Message>,
+}
+
+/// Two spellings of a main topic's name are the same if this is.
+pub fn same_name(name: &str) -> String {
+    name.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
 }
 
 pub struct Community {
@@ -348,6 +353,22 @@ impl Community {
                     .collect(),
             })
             .collect()
+    }
+
+    /// Main topics that their authors have not taken back, oldest first. Some
+    /// may have the same name.
+    pub fn main_topics(&self) -> Vec<(&Arc<Record>, &MainTopic)> {
+        let mut found = Vec::new();
+        let mut retracted = HashSet::new();
+        for record in self.records() {
+            match &record.body {
+                Body::MainTopic(main) => found.push((record, main)),
+                Body::Retract(r) => _ = retracted.insert((r.target, record.author())),
+                _ => {}
+            }
+        }
+        found.retain(|(record, _)| !retracted.contains(&(record.id, record.author())));
+        found
     }
 
     pub fn count(&self, kind: Kind) -> usize {
