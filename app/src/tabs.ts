@@ -6,6 +6,8 @@ export interface Place {
   community?: string;
   mainTopic?: string;
   post?: { id: string; title: string };
+  /** Writing a new post here. */
+  compose?: boolean;
   /** How much of the list was opened, and how far down the reader was. */
   shown?: number;
   scroll?: number;
@@ -24,7 +26,11 @@ const REMEMBERED = 25;
 const PAST = 100;
 
 const same = (a: Place, b: Place) =>
-  a.page === b.page && a.community === b.community && a.mainTopic === b.mainTopic && a.post?.id === b.post?.id;
+  a.page === b.page &&
+  a.community === b.community &&
+  a.mainTopic === b.mainTopic &&
+  a.post?.id === b.post?.id &&
+  a.compose === b.compose;
 
 export function useTabs() {
   let next = 0;

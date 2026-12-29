@@ -198,6 +198,13 @@ impl Body {
         })
     }
 
+    /// Finds mistakes before anyone spends time on the puzzle.
+    pub fn validate(&self) -> Result<()> {
+        self.check()?;
+        let size = canonical::to_string(self)?.len();
+        if size > MAX_BODY { Err(Error::TooLarge(size)) } else { Ok(()) }
+    }
+
     fn check(&self) -> Result<()> {
         match self {
             Self::Genesis(g) => {

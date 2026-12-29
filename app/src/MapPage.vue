@@ -32,6 +32,7 @@ import { count, initials, tileColor } from "./text";
 
 const EDGE = 90;
 
+const what = (w: Writing) => (w.draft.kind === "link" ? `the link to ${w.draft.label}` : "");
 const { communities, writing } = defineProps<{ communities: Community[]; writing: Writing[] }>();
 const emit = defineEmits<{ go: [place: Place]; joined: [id: string]; changed: [] }>();
 
@@ -184,11 +185,11 @@ async function dismiss(id: number) {
     <p v-if="failed" role="alert">{{ failed }}</p>
     <div v-for="w in writing" :key="w.id" class="card" role="status">
       <template v-if="w.problem">
-        <span>Could not add {{ w.what }} to {{ nameOf(w.community) }}: {{ w.problem }}</span>
+        <span>Could not add {{ what(w) }} to {{ nameOf(w.community) }}: {{ w.problem }}</span>
         <button class="button" @click="dismiss(w.id)">Dismiss</button>
       </template>
       <span v-else>
-        Adding {{ w.what }} to {{ nameOf(w.community) }}…
+        Adding {{ what(w) }} to {{ nameOf(w.community) }}…
         {{ w.first ? "The first time you write in a community takes about 5 minutes. Keep TorBoard open." : "" }}
       </span>
     </div>

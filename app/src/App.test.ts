@@ -24,6 +24,7 @@ const linux: Community = {
   replies: 3,
   records: 9,
   paused: false,
+  receipts: 0,
 };
 
 let app: VueWrapper | undefined;
@@ -110,7 +111,18 @@ const card = (id: string, more: Partial<Card> = {}): Card => ({
   ...{ replies: 0, withdrawn: false, ...more },
 });
 const entry = (id: string, more: Partial<Entry> = {}): Entry => ({
-  ...{ id, author, time, text: `Text ${id}`, original: null, withdrawn: false, hidden: null, quote: null, ...more },
+  ...{
+    id,
+    author,
+    time,
+    text: `Text ${id}`,
+    original: null,
+    withdrawn: false,
+    hidden: null,
+    quote: null,
+    received: null,
+    ...more,
+  },
 });
 
 test("reads a main topic, then a whole thread, then goes back", async () => {
@@ -179,6 +191,55 @@ test("shows newcomers a tutorial once, which they can skip", async () => {
   expect(app.find(".tour").exists()).toBe(false);
 });
 
+test("writes a post and a reply, and keeps drafts", async () => {
+  const written: unknown[] = [];
+  const app = await show({ communities: [linux] }, (view) => ({
+    main_topics: () => [{ name: "Kernel", description: "", posts: 1 }],
+    posts: () => ({ cards: [card("a")], total: 1, hidden: 0 }),
+    whole: () => ({
+      title: "Post a",
+      main_topic: null,
+      entries: [entry("a", { received: 0 }), entry("b", { received: 2 }), entry("c")],
+    }),
+    write: ({ community, draft }) => {
+      written.push(draft);
+      view.writing = [...view.writing, { id: written.length, community, draft, first: true, problem: null }];
+    },
+  }));
+  await app.get("nav [aria-label=Linux]").trigger("click");
+  await flushPromises();
+  await app.findAll(".topics button")[1]!.trigger("click");
+  await flushPromises();
+  await app.get(".end").trigger("click");
+  await flushPromises();
+  await app.get("#post-title").setValue("Hello");
+  await app.get("[aria-label=Back]").trigger("click");
+  await app.get("[aria-label=Forward]").trigger("click");
+  await flushPromises();
+  expect(app.get<HTMLInputElement>("#post-title").element.value).toBe("Hello");
+  await app.get("#post-text").setValue("Hi all");
+  await app.get(".compose").trigger("submit");
+  await flushPromises();
+  expect(written).toEqual([{ kind: "post", main_topic: "Kernel", title: "Hello", text: "Hi all" }]);
+  expect(app.get(".pending").text()).toContain("about 5 minutes");
+
+  await app.get(".open").trigger("click");
+  await flushPromises();
+  expect(app.find(".pending").exists()).toBe(false);
+  expect(app.findAll(".under").map((u) => u.text())).toEqual([
+    "Not on another computer yet",
+    "ReplyOn 2 other computers",
+    "Reply",
+  ]);
+  await app.findAll(".under button")[1]!.trigger("click");
+  await app.get(".reply textarea").setValue("Me too");
+  await app.get(".reply").trigger("submit");
+  await flushPromises();
+  expect(written[1]).toEqual({ kind: "reply", post: "a", to: "c", text: "Me too" });
+  expect(app.get(".pending").text()).toContain("Me too");
+  expect(app.get<HTMLTextAreaElement>(".reply textarea").element.value).toBe("");
+});
+
 test("prints a thread, and nothing else", async () => {
   let printed = 0;
   const app = await show({ communities: [linux] }, () => ({
@@ -237,7 +298,9 @@ test("explores the map, links communities and joins one", async () => {
     link_communities: ({ from, to }) =>
       void (
         asked.push([from, to]),
-        (view.writing = [{ id: 1, community: from, what: "the link to Games", first: true, problem: null }])
+        (view.writing = [
+          { id: 1, community: from, draft: { kind: "link", to: "g", label: "Games" }, first: true, problem: null },
+        ])
       ),
     join_community: ({ link }) => (asked.push(link), (view.communities = [linux, games, { ...linux, id: far }]), far),
   }));

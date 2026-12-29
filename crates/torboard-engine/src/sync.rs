@@ -4,6 +4,7 @@
 
 use anyhow::Result;
 use negentropy::{Id, Negentropy, NegentropyStorageVector};
+use std::collections::HashSet;
 use torboard_core::{RecordId, Time};
 
 /// Largest message either side sends.
@@ -18,24 +19,27 @@ fn set(records: &[(Time, RecordId)]) -> Result<Negentropy<'static, NegentropySto
     Ok(Negentropy::owned(storage, MAX_MESSAGE)?)
 }
 
-/// The side that asks. It only learns what it is missing: the other member
+/// The side that asks. It fetches only what it is missing: the other member
 /// asks for itself when its turn comes.
 pub struct Asker {
     negentropy: Negentropy<'static, NegentropyStorageVector>,
     pub missing: Vec<RecordId>,
+    /// What the other member does not have.
+    pub lacking: HashSet<RecordId>,
 }
 
 impl Asker {
     pub fn start(records: &[(Time, RecordId)]) -> Result<(Self, Vec<u8>)> {
         let mut negentropy = set(records)?;
         let first = negentropy.initiate()?;
-        Ok((Self { negentropy, missing: Vec::new() }, first))
+        Ok((Self { negentropy, missing: Vec::new(), lacking: HashSet::new() }, first))
     }
 
     /// Reads an answer. Returns the next question, or `None` when finished.
     pub fn next(&mut self, answer: &[u8]) -> Result<Option<Vec<u8>>> {
         let (mut have, mut need) = (Vec::new(), Vec::new());
         let next = self.negentropy.reconcile_with_ids(answer, &mut have, &mut need)?;
+        self.lacking.extend(have.into_iter().map(|id| RecordId(id.to_bytes())));
         self.missing.extend(need.into_iter().map(|id| RecordId(id.to_bytes())));
         Ok(next)
     }

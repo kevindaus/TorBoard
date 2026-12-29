@@ -4,7 +4,7 @@ import { useLatest } from "./latest";
 import type { Place } from "./tabs";
 
 const { community, place } = defineProps<{ community: Community; place: Place }>();
-const emit = defineEmits<{ go: [place: Place]; add: [place: Place] }>();
+const emit = defineEmits<{ go: [place: Place]; add: [place: Place]; create: [] }>();
 const { data } = useLatest(() => {
   void community.records;
   return getMainTopics(community.id);
@@ -37,5 +37,6 @@ const same = (a: string, b?: string) => a.toLowerCase() === b?.toLowerCase();
         <span class="muted" :aria-label="`${topic.posts} posts`">{{ topic.posts || "" }}</span>
       </button>
     </template>
+    <button class="muted" @click="emit('create')"><span>+ Add a main topic</span></button>
   </nav>
 </template>

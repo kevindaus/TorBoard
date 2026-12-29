@@ -3,15 +3,16 @@ import { nextTick, ref, watch } from "vue";
 import Ago from "./Ago.vue";
 import AuthorLine from "./AuthorLine.vue";
 import Avatar from "./Avatar.vue";
-import { getPosts, type Card, type Community, type Sort } from "./engine";
+import { getPosts, type Card, type Community, type Sort, type Writing } from "./engine";
 import { useLatest } from "./latest";
 import type { Place } from "./tabs";
 import { count } from "./text";
+import WritingCard from "./WritingCard.vue";
 
 const PAGE = 50;
 
-const { community, place } = defineProps<{ community: Community; place: Place }>();
-const emit = defineEmits<{ go: [place: Place]; add: [place: Place]; ready: [] }>();
+const { community, place } = defineProps<{ community: Community; place: Place; writing: Writing[] }>();
+const emit = defineEmits<{ go: [place: Place]; add: [place: Place]; ready: []; changed: [] }>();
 const sort = defineModel<Sort>("sort", { required: true });
 const showHidden = ref(false);
 
@@ -37,7 +38,14 @@ const to = (card: Card): Place => ({ community: community.id, post: { id: card.i
         <option value="latest_reply">Latest replies</option>
         <option value="newest">Newest posts</option>
       </select>
+      <button
+        class="button go end"
+        @click="emit('go', { community: community.id, mainTopic: place.mainTopic, compose: true })"
+      >
+        New post
+      </button>
     </div>
+    <WritingCard v-for="w in writing" :key="w.id" :writing="w" @changed="emit('changed')" />
     <p v-if="problem" role="alert">{{ problem }}</p>
     <template v-if="data">
       <article v-for="card in data.cards" :key="card.id" class="card post-card" @click.middle="emit('add', to(card))">
@@ -69,11 +77,10 @@ const to = (card: Card): Place => ({ community: community.id, post: { id: card.i
         {{ count(data.hidden, "post") }} from people you hide.
         <button class="link" @click="showHidden = !showHidden">{{ showHidden ? "Hide again" : "Show" }}</button>
       </p>
-      <div v-if="!data.total && !data.hidden" class="empty">
+      <div v-if="!data.total && !data.hidden && !writing.length" class="empty">
         <strong>No posts here yet</strong>
         <p class="muted">
-          Posts from other members show up as soon as they reach this computer. Writing your own comes in a later
-          version.
+          Posts from other members show up as soon as they reach this computer. You can also write the first one.
         </p>
       </div>
     </template>

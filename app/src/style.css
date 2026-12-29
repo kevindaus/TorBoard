@@ -970,6 +970,38 @@ select {
   display: none;
 }
 
+.end {
+  margin-left: auto;
+}
+
+.compose,
+.reply {
+  gap: 8px;
+}
+
+.reply {
+  display: grid;
+}
+
+.reply .button,
+.compose .button {
+  justify-self: start;
+}
+
+.pending {
+  border: 1px dashed #4a5058;
+}
+
+.under {
+  display: flex;
+  gap: 12px;
+  font-size: 13px;
+}
+
+.under:empty {
+  display: none;
+}
+
 @media print {
   @page {
     margin: 18mm;
@@ -1008,6 +1040,9 @@ select {
   .page > :not(main),
   .bar,
   .avatar,
+  .reply,
+  .pending,
+  .under,
   button,
   .screen {
     display: none !important;

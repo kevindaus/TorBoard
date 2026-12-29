@@ -1,12 +1,14 @@
 // Without this, Windows opens a console next to the app.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod draft;
 mod engine;
 mod keys;
 mod map;
 mod updates;
 mod vpn;
 
+use draft::Draft;
 use engine::{Activity, Engine, Problem, View, Ways};
 use map::Map;
 use std::{path::PathBuf, sync::Arc};
@@ -107,6 +109,17 @@ async fn link_communities(app: App<'_>, from: RecordId, to: RecordId) -> Result<
 }
 
 #[tauri::command]
+async fn write(app: App<'_>, community: RecordId, draft: Draft) -> Result<(), Problem> {
+    Ok(app.write(community, draft)?)
+}
+
+#[tauri::command]
+async fn try_writing_again(app: App<'_>, id: u64) -> Result<(), ()> {
+    app.try_writing_again(id);
+    Ok(())
+}
+
+#[tauri::command]
 async fn dismiss_writing(app: App<'_>, id: u64) -> Result<(), ()> {
     app.dismiss_writing(id);
     Ok(())
@@ -194,6 +207,8 @@ fn main() {
             whole,
             explore,
             link_communities,
+            write,
+            try_writing_again,
             dismiss_writing,
             activity,
             pause,

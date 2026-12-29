@@ -51,6 +51,10 @@ const MAX_ANSWERS: usize = 8;
 /// Comparing records reads through a whole community, so it costs more than
 /// fetching a few of them.
 const COMPARE_UNITS: u32 = 10;
+/// Members asked whether they got what was just written here.
+const MAX_ASKED: usize = 8;
+/// When to ask them. The usual syncs ask again later.
+const ASK_AFTER: [Duration; 2] = [Duration::from_secs(4), Duration::from_secs(30)];
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 #[derive(Serialize, Deserialize)]
@@ -112,6 +116,8 @@ pub struct Summary {
     /// Grows with every change to what there is to read.
     pub records: usize,
     pub paused: bool,
+    /// Grows when another computer turns out to hold something written here.
+    pub receipts: usize,
 }
 
 /// One community's copy on this computer.
@@ -134,6 +140,9 @@ pub struct Member {
     limiter: Limiter<Source>,
     answers: Semaphore,
     log: Log,
+    /// Communities with something new written here.
+    written: mpsc::UnboundedSender<RecordId>,
+    to_ask: Mutex<Option<mpsc::UnboundedReceiver<RecordId>>>,
 }
 
 fn topic(community: &RecordId) -> String {
@@ -171,6 +180,7 @@ impl Member {
         torrents: Option<Torrents>,
         timing: Timing,
     ) -> Self {
+        let (written, to_ask) = mpsc::unbounded_channel();
         Self {
             home,
             me,
@@ -181,6 +191,8 @@ impl Member {
             limiter: Limiter::default(),
             answers: Semaphore::new(MAX_ANSWERS),
             log: Log::default(),
+            written,
+            to_ask: Mutex::new(Some(to_ask)),
         }
     }
 
@@ -203,6 +215,7 @@ impl Member {
                 replies: r.community.count(Kind::Post),
                 records: r.community.len(),
                 paused: r.settings.paused,
+                receipts: r.all_receipts(),
             })
         };
         let mut found: Vec<_> = self.all_joined().into_iter().map(summary).collect();
@@ -250,6 +263,8 @@ impl Member {
         let watching = tokio::spawn(async move { member.watch().await });
         let member = self.clone();
         let syncing = tokio::spawn(async move { member.keep_syncing().await });
+        let member = self.clone();
+        let asking = tokio::spawn(async move { member.ask_for_receipts().await });
         while let Some(event) = incoming.recv().await {
             let member = self.clone();
             tokio::spawn(async move {
@@ -260,6 +275,7 @@ impl Member {
         }
         watching.abort();
         syncing.abort();
+        asking.abort();
     }
 
     fn joined(&self, community: &RecordId) -> Option<Arc<Joined>> {
@@ -328,6 +344,7 @@ impl Member {
                 all_sent &= sent;
             }
             if records > 0 {
+                _ = self.written.send(id);
                 self.log.note(What::Written { community: id, records, sent: all_sent }, Time::now());
             }
             if advertised.insert(id, unfiltered) != Some(unfiltered) {
@@ -347,6 +364,24 @@ impl Member {
                 for peer in self.partners(&id, &joined).await {
                     if let Err(error) = self.sync(&id, peer).await {
                         tracing::debug!(%peer, %error, "sync failed");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Compares records with connected members soon after something was written
+    /// here, so that its author sees it arrive.
+    async fn ask_for_receipts(&self) {
+        let Some(mut to_ask) = lock(&self.to_ask).take() else { return };
+        while let Some(id) = to_ask.recv().await {
+            for wait in ASK_AFTER {
+                tokio::time::sleep(wait).await;
+                let connections = self.network.connections().await;
+                for connection in connections.into_iter().take(MAX_ASKED) {
+                    // Fails when the peer is not a member of this community.
+                    if let Err(error) = self.sync(&id, connection.peer).await {
+                        tracing::debug!(peer = %connection.peer, %error, "no receipt");
                     }
                 }
             }
@@ -517,8 +552,13 @@ impl Member {
     async fn fetch_missing(&self, community: &RecordId, peer: Peer, joined: &Joined) -> Result<usize> {
         let mut added = 0;
         for only_lists in [true, false] {
-            let (mut asker, first) = joined.with(|r| Asker::start(&r.offered(only_lists, Time::now())))?;
+            let (started, own) = joined.with(|r| {
+                let now = Time::now();
+                (Asker::start(&r.offered(only_lists, now)), r.own_offered(now))
+            });
+            let (mut asker, first) = started?;
             let mut question = Some(first);
+            let mut compared = true;
             let mut rounds = 0;
             while let Some(message) = question {
                 rounds += 1;
@@ -527,8 +567,13 @@ impl Member {
                 let answer = self.network.request(peer, Protocol::Sync, serde_json::to_vec(&request)?).await?;
                 question = block_in_place(|| asker.next(&answer))?;
                 if asker.missing.len() > MAX_MISSING {
+                    compared = false;
                     break;
                 }
+            }
+            if compared && !only_lists {
+                let held = own.into_iter().filter(|id| !asker.lacking.contains(id));
+                joined.with(|r| r.confirm(&peer.to_string(), held))?;
             }
             let mut missing = joined.with(|r| r.wanted(asker.missing));
             let wanted = missing.len();

@@ -3,6 +3,7 @@
 //! has read that others can see their IP address.
 
 use crate::{
+    draft::{Draft, Writing},
     keys::{self, Store},
     map::Map,
     vpn,
@@ -16,16 +17,12 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex, MutexGuard, OnceLock,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::{sync::Notify, time::timeout};
-use torboard_core::{
-    Account, AccountId, Body, RecordId, Time,
-    discover::Limits,
-    record::{Genesis, Reference},
-};
+use torboard_core::{Account, AccountId, RecordId, Time, discover::Limits, record::Genesis};
 use torboard_engine::{
     CommunityLink, Connect, Member, Replica, Role, Session,
     activity::Event,
@@ -45,6 +42,8 @@ const MISTAKES_WITHIN: Duration = Duration::from_millis(500);
 const MAX_NICKNAME: usize = 40;
 const INVITE_ADDRESSES: usize = 4;
 /// How far the map can reach.
+/// A stored record can be read after about a second.
+const SHOWN_WITHIN: Duration = Duration::from_secs(5);
 const MAX_STEPS: u32 = 3;
 const LOOK_FOR_VPN_EVERY: Duration = Duration::from_secs(2);
 /// Members to try again the next time, for when nobody else can introduce them.
@@ -110,18 +109,6 @@ pub struct Me {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Founding {
     pub name: String,
-    pub problem: Option<String>,
-}
-
-/// Something being written. The computer has to solve a puzzle first.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct Writing {
-    pub id: u64,
-    pub community: RecordId,
-    /// Such as "the link to Linux".
-    pub what: String,
-    /// The first record in a community costs minutes instead of seconds.
-    pub first: bool,
     pub problem: Option<String>,
 }
 
@@ -268,7 +255,7 @@ impl Engine {
     }
 
     /// Waits until the owner is ready, then stays online until the app closes.
-    pub async fn run(&self, connect: Connect) {
+    pub async fn run(self: &Arc<Self>, connect: Connect) {
         let result = self.serve(connect).await;
         if self.stopping.load(Ordering::Relaxed) {
             return;
@@ -281,7 +268,7 @@ impl Engine {
         _ = self.problem.set(problem);
     }
 
-    async fn serve(&self, connect: Connect) -> Result<()> {
+    async fn serve(self: &Arc<Self>, connect: Connect) -> Result<()> {
         let home = Home::open(&self.folder).with_context(|| format!("Cannot use {}", self.folder.display()))?;
         let lock_file = only_one(&home)?;
         let mut saved = match fs::read(self.folder.join("app.json")) {
@@ -305,6 +292,7 @@ impl Engine {
             }
             ready.await;
         };
+        let mut resumed = false;
         loop {
             let device = lock(&self.saved).only_device.clone();
             let index = device.as_deref().and_then(vpn::index);
@@ -320,6 +308,9 @@ impl Engine {
             let role = Role::Resident { port, public: vec![], sync_every, torrent_port: 0 };
             let Session { member, incoming } = Session::start(&home, Some(me), &connect, role).await?;
             *lock(&self.member) = Some(member.clone());
+            if !std::mem::replace(&mut resumed, true) {
+                self.resume_writing();
+            }
             let mut running = tokio::spawn(member.clone().run(incoming));
             tokio::select! {
                 _ = &mut running => return Ok(()),
@@ -535,11 +526,10 @@ impl Engine {
         }
     }
 
-    /// Unfinished writing is lost when the app closes.
+    /// A community that is still being made is lost when the app closes.
     pub fn ready_to_restart(&self) -> Result<()> {
-        let busy = lock(&self.founding).as_ref().is_some_and(|(f, _)| f.problem.is_none())
-            || lock(&self.writing).iter().any(|w| w.problem.is_none());
-        ensure!(!busy, "TorBoard is still working on something you wrote. Install the update when that is done.");
+        let busy = lock(&self.founding).as_ref().is_some_and(|(f, _)| f.problem.is_none());
+        ensure!(!busy, "TorBoard is still making your community. Install the update when that is done.");
         Ok(())
     }
 
@@ -694,44 +684,103 @@ impl Engine {
         let find = |id| communities.iter().find(|c| c.id == id).context("You are not in that community.");
         find(from)?;
         let label = find(to)?.name.clone();
-        // No addresses, because this record is public and stays for good.
-        let link = Reference { community: to, label: label.clone(), note: String::new(), hints: vec![], active: true };
-        self.write(from, format!("the link to {label}"), Body::Reference(link))
+        self.write(from, Draft::Link { to, label })
     }
 
     /// Signs and stores a record in the background, one at a time. The running
     /// member notices it and sends it out.
-    fn write(self: &Arc<Self>, community: RecordId, what: String, body: Body) -> Result<()> {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        let me = lock(&self.saved).account.context("There is no account yet.")?;
-        let first = self.member()?.read(&community, |r| r.community.by_author(&me).next().is_none())?;
-        lock(&self.writing).push(Writing { id, community, what, first, problem: None });
+    pub fn write(self: &Arc<Self>, community: RecordId, draft: Draft) -> Result<()> {
+        let me = lock(&self.saved).clone();
+        let account = me.account.context("There is no account yet.")?;
+        ensure!(!me.nickname.is_empty(), "Choose a nickname in Settings first.");
+        draft.body(&me.nickname).validate()?;
+        let first = self.member()?.read(&community, |r| r.community.by_author(&account).next().is_none())?;
+        let id = {
+            let mut writing = lock(&self.writing);
+            let id = writing.iter().map(|w| w.id + 1).max().unwrap_or(0).max(Time::now().0 as u64);
+            writing.push(Writing { id, community, draft, since: Time::now(), first, problem: None });
+            self.save_writing(&writing)?;
+            id
+        };
+        self.finish_writing(id);
+        Ok(())
+    }
+
+    pub fn try_writing_again(self: &Arc<Self>, id: u64) {
+        if let Some(writing) = lock(&self.writing).iter_mut().find(|w| w.id == id && w.problem.is_some()) {
+            writing.problem = None;
+            self.finish_writing(id);
+        }
+    }
+
+    fn finish_writing(self: &Arc<Self>, id: u64) {
         let engine = self.clone();
         tokio::spawn(async move {
             let _turn = engine.pen.lock().await;
+            let Some(writing) = lock(&engine.writing).iter().find(|w| w.id == id).cloned() else { return };
+            let community = writing.community;
             let writer = engine.clone();
-            let work = tokio::task::spawn_blocking(move || {
-                let account = writer.account()?;
-                Replica::open(writer.home()?, &community, Some(me))?.write(&account, body, Time::now())
-            });
-            let result = work.await.map_err(anyhow::Error::from).flatten();
-            let mut writing = lock(&engine.writing);
-            match result {
-                Ok(_) => writing.retain(|w| w.id != id),
+            let result = tokio::task::spawn_blocking(move || writer.sign(&writing)).await;
+            match result.map_err(anyhow::Error::from).flatten() {
+                Ok(record) => {
+                    // Until it can be read, it still shows as being written.
+                    let there = || engine.member()?.read(&community, |r| r.community.knows(&record));
+                    let deadline = Instant::now() + SHOWN_WITHIN;
+                    while matches!(there(), Ok(false)) && Instant::now() < deadline {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                    engine.dismiss_writing(id);
+                }
                 Err(error) => {
-                    if let Some(failed) = writing.iter_mut().find(|w| w.id == id) {
+                    if let Some(failed) = lock(&engine.writing).iter_mut().find(|w| w.id == id) {
                         failed.problem = Some(format!("{error:#}"));
                     }
                 }
             }
         });
+    }
+
+    fn sign(&self, writing: &Writing) -> Result<RecordId> {
+        let account = self.account()?;
+        let me = account.id();
+        let nickname = lock(&self.saved).nickname.clone();
+        let mut replica = Replica::open(self.home()?, &writing.community, Some(me))?;
+        // The app may have closed right after storing it.
+        let own = replica.community.by_author(&me).rev().take_while(|r| r.header.time >= writing.since);
+        let done = own.into_iter().find(|r| writing.draft.is(r)).map(|r| r.id);
+        if let Some(done) = done {
+            return Ok(done);
+        }
+        Ok(replica.write(&account, writing.draft.body(&nickname), Time::now())?.id)
+    }
+
+    fn save_writing(&self, writing: &[Writing]) -> Result<()> {
+        let path = self.folder.join("writing.json");
+        let new = self.folder.join("writing.json.new");
+        fs::write(&new, serde_json::to_vec_pretty(writing)?).and_then(|()| fs::rename(new, path))?;
         Ok(())
+    }
+
+    /// Goes on with what was still being written when the app closed.
+    fn resume_writing(self: &Arc<Self>) {
+        let Ok(bytes) = fs::read(self.folder.join("writing.json")) else { return };
+        let mut left: Vec<Writing> = match serde_json::from_slice(&bytes) {
+            Ok(left) => left,
+            Err(error) => return tracing::warn!(%error, "writing.json is damaged"),
+        };
+        left.iter_mut().for_each(|w| w.problem = None);
+        let ids: Vec<_> = left.iter().map(|w| w.id).collect();
+        *lock(&self.writing) = left;
+        ids.into_iter().for_each(|id| self.finish_writing(id));
     }
 
     /// Puts away the message that something could not be written.
     pub fn dismiss_writing(&self, id: u64) {
-        lock(&self.writing).retain(|w| w.id != id || w.problem.is_none());
+        let mut writing = lock(&self.writing);
+        writing.retain(|w| w.id != id);
+        if let Err(error) = self.save_writing(&writing) {
+            tracing::warn!(%error, "could not save what is left to write");
+        }
     }
 
     pub async fn activity(&self) -> Result<Activity> {
@@ -905,6 +954,58 @@ mod tests {
         assert!(kevin.invite(id).await.unwrap().starts_with(&format!("torboard:{id}")));
         kevin.stop().await;
         mara.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_post_and_its_reply_reach_the_other_member() {
+        let (first, second) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (kevin, mara) = tokio::join!(online(first.path(), "kevin"), online(second.path(), "mara"));
+        kevin.found_with("Linux", "", 0).await.unwrap();
+        let id = until(&kevin, |v| !v.communities.is_empty()).await.communities[0].id;
+        let peers = kevin.member().unwrap().network().addresses().await;
+        let peers = peers.into_iter().filter(|a| a.to_string().starts_with("/ip4/127.")).collect();
+        mara.join(&CommunityLink { community: id, peers }.to_string()).await.unwrap();
+
+        let post = |title: &str| Draft::Post { main_topic: None, title: title.into(), text: " Hi\r\nall ".into() };
+        assert!(kevin.write(id, post(" ")).is_err(), "a post needs a title");
+        kevin.write(id, post("Hello")).unwrap();
+        assert_eq!(kevin.view().await.writing.len(), 1);
+        until(&mara, |v| v.communities[0].topics == 1).await;
+        let query = Query { limit: 10, ..Default::default() };
+        let card = mara.posts(id, &query).unwrap().cards.remove(0);
+        assert_eq!((card.title.as_str(), card.excerpt.as_str()), ("Hello", "Hi\nall"));
+        mara.write(id, Draft::Reply { post: card.id, to: card.id, text: "Hi Kevin".into() }).unwrap();
+        until(&kevin, |v| v.writing.is_empty() && v.communities[0].replies == 1).await;
+        // The founding record counts too.
+        until(&kevin, |v| v.communities[0].receipts == 2).await;
+        let entries = kevin.whole(id, card.id).unwrap().entries;
+        assert_eq!(entries.iter().map(|e| e.received).collect::<Vec<_>>(), [Some(1), None]);
+        kevin.stop().await;
+        mara.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn writing_goes_on_after_a_restart_and_happens_once() {
+        let folder = tempfile::tempdir().unwrap();
+        let kevin = online(folder.path(), "kevin").await;
+        kevin.found_with("Linux", "", 0).await.unwrap();
+        let id = until(&kevin, |v| !v.communities.is_empty()).await.communities[0].id;
+        let since = Time::now();
+        let draft = |name: &str| Draft::MainTopic { name: name.into(), description: String::new() };
+        kevin.write(id, draft("Kernel")).unwrap();
+        until(&kevin, |v| v.writing.is_empty()).await;
+        // As if the app had closed before noting that Kernel was stored, and
+        // before it started on Distros.
+        let left = |n, name| Writing { id: n, community: id, draft: draft(name), since, first: false, problem: None };
+        kevin.save_writing(&[left(1, "Kernel"), left(2, "Distros")]).unwrap();
+        kevin.resume_writing();
+        until(&kevin, |v| v.writing.is_empty()).await;
+        let mut names: Vec<_> = kevin.main_topics(id).unwrap().into_iter().map(|t| t.name).collect();
+        names.sort();
+        assert_eq!(names, ["Distros", "Kernel"]);
+        assert_eq!(kevin.view().await.communities[0].records, 3);
+        assert_eq!(fs::read_to_string(folder.path().join("writing.json")).unwrap(), "[]");
+        kevin.stop().await;
     }
 
     #[tokio::test(flavor = "multi_thread")]

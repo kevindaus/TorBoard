@@ -12,6 +12,8 @@ export interface Community {
   records: number;
   /** Neither fetching nor sharing, because the reader said so. */
   paused: boolean;
+  /** Grows when another computer turns out to hold something written here. */
+  receipts: number;
 }
 
 export interface MainTopic {
@@ -66,6 +68,8 @@ export interface Entry {
   hidden: string | null;
   /** What it answers, if not the post itself. Empty if that is hidden or missing. */
   quote: { nickname: string; text: string } | null;
+  /** How many other computers are known to hold it. Only for the reader's own. */
+  received: number | null;
 }
 
 export interface Whole {
@@ -98,11 +102,18 @@ export interface View {
 }
 
 /** Something being written, which takes some computing first. */
+export type Draft =
+  | { kind: "main_topic"; name: string; description: string }
+  | { kind: "post"; main_topic: string | null; title: string; text: string }
+  /** `to` is the reply being answered, or the post itself. */
+  | { kind: "reply"; post: string; to: string; text: string }
+  | { kind: "link"; to: string; label: string };
+
+/** Something being signed. The computer has to solve a puzzle first. */
 export interface Writing {
   id: number;
   community: string;
-  /** Such as "the link to Linux". */
-  what: string;
+  draft: Draft;
   /** The first one in a community takes minutes. */
   first: boolean;
   problem: string | null;
@@ -213,3 +224,7 @@ export const installUpdate = (version: string) => invoke("install_update", { ver
 export const print = () => invoke("print");
 
 export const finishTour = () => invoke("finish_tour");
+
+/** Goes on in the background, also after a restart. */
+export const write = (community: string, draft: Draft) => invoke("write", { community, draft });
+export const tryWritingAgain = (id: number) => invoke("try_writing_again", { id });

@@ -19,6 +19,8 @@ import {
 import Invite from "./Invite.vue";
 import MainTopics from "./MainTopics.vue";
 import MapPage from "./MapPage.vue";
+import NewMainTopic from "./NewMainTopic.vue";
+import NewPost from "./NewPost.vue";
 import PostList from "./PostList.vue";
 import PostThread from "./PostThread.vue";
 import SettingsPage from "./SettingsPage.vue";
@@ -43,11 +45,20 @@ const view = ref<View>({
   writing: [],
 });
 const communities = computed(() => view.value.communities);
-const dialog = ref<"add" | "backup" | "invite" | "tour">();
+const dialog = ref<"add" | "backup" | "invite" | "tour" | "main topic">();
 const { tabs, at, current, add, go, back, forward, close, press } = useTabs();
 const here = computed(() => current.value.here);
 const sort = ref<Sort>("latest_reply");
 const find = (id?: string) => communities.value.find((c) => c.id === id);
+/** Replies to this post that are still being signed, or new things in this list. */
+const pending = computed(() =>
+  view.value.writing.filter(({ community, draft }) => {
+    const { post, mainTopic } = here.value;
+    if (community !== here.value.community || draft.kind === "link") return false;
+    if (draft.kind === "reply") return draft.post === post?.id;
+    return !post && (!mainTopic || draft.kind !== "post" || draft.main_topic === mainTopic);
+  }),
+);
 const open = computed(() => find(here.value.community));
 
 const mac = navigator.platform.startsWith("Mac");
@@ -72,7 +83,11 @@ const network = computed(() => {
 
 const PAGES = { map: "Explore communities", activity: "Activity", settings: "Settings" };
 const name = (place: Place) =>
-  place.page ? PAGES[place.page] : (place.post?.title ?? place.mainTopic ?? find(place.community)?.name ?? "Home");
+  place.page
+    ? PAGES[place.page]
+    : place.compose
+      ? "New post"
+      : (place.post?.title ?? place.mainTopic ?? find(place.community)?.name ?? "Home");
 
 // The name that a saved PDF gets.
 watch(
@@ -233,7 +248,15 @@ onUnmounted(() => {
       <h2>{{ open?.name ?? "TorBoard" }}</h2>
       <div class="about">
         <p class="muted">{{ open ? open.description : "A forum with no server." }}</p>
-        <MainTopics v-if="open" :key="open.id" :community="open" :place="here" @go="go" @add="add" />
+        <MainTopics
+          v-if="open"
+          :key="open.id"
+          :community="open"
+          :place="here"
+          @go="go"
+          @add="add"
+          @create="dialog = 'main topic'"
+        />
       </div>
       <footer>
         <button class="net" title="See what TorBoard is doing" @click="go({ page: 'activity' })">
@@ -318,7 +341,7 @@ onUnmounted(() => {
         <MapPage
           v-else-if="here.page === 'map'"
           :communities="communities"
-          :writing="view.writing"
+          :writing="view.writing.filter((w) => w.draft.kind === 'link')"
           @go="go"
           @joined="joined"
           @changed="refresh"
@@ -333,11 +356,21 @@ onUnmounted(() => {
           @backup="dialog = 'backup'"
           @tour="dialog = 'tour'"
         />
+        <NewPost
+          v-else-if="open && here.compose"
+          :key="`${current.key} ${open.id} new`"
+          :community="open"
+          :place="here"
+          @go="go"
+          @changed="refresh"
+        />
         <PostThread
           v-else-if="open && here.post"
           :key="`${current.key} ${here.post.id}`"
           :community="open"
           :post="here.post.id"
+          :writing="pending"
+          @changed="refresh"
           @go="go"
           @ready="ready"
         />
@@ -347,6 +380,8 @@ onUnmounted(() => {
           v-model:sort="sort"
           :community="open"
           :place="here"
+          :writing="pending"
+          @changed="refresh"
           @go="go"
           @add="add"
           @ready="ready"
@@ -396,6 +431,15 @@ onUnmounted(() => {
     </Dialog>
     <Dialog v-if="dialog === 'backup'" title="Write down your 12 words" @close="dialog = undefined">
       <BackupWords
+        @done="
+          dialog = undefined;
+          refresh();
+        "
+      />
+    </Dialog>
+    <Dialog v-if="dialog === 'main topic' && open" title="Add a main topic" @close="dialog = undefined">
+      <NewMainTopic
+        :community="open"
         @done="
           dialog = undefined;
           refresh();

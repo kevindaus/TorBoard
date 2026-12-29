@@ -90,6 +90,8 @@ pub struct Entry {
     /// Why the reader does not want to see it.
     pub hidden: Option<String>,
     pub quote: Option<Quote>,
+    /// How many other computers are known to hold it. Only for the reader's own.
+    pub received: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -138,14 +140,15 @@ fn reason(hidden: &Hidden) -> String {
     }
 }
 
-struct Reader {
+struct Reader<'a> {
+    replica: &'a Replica,
     hidden: HashMap<AccountId, Hidden>,
     split: HashSet<AccountId>,
 }
 
-impl Reader {
-    fn new(replica: &Replica) -> Self {
-        Self { hidden: replica.hidden(), split: replica.community.split_accounts() }
+impl<'a> Reader<'a> {
+    fn new(replica: &'a Replica) -> Self {
+        Self { replica, hidden: replica.hidden(), split: replica.community.split_accounts() }
     }
 
     fn hides(&self, message: &Message) -> bool {
@@ -189,6 +192,7 @@ impl Reader {
                 Body::Post(p) if p.reply_to != p.topic => Some(self.quote(&p.reply_to, thread)),
                 _ => None,
             },
+            received: self.replica.receipts(record),
         }
     }
 

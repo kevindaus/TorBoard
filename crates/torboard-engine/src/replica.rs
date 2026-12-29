@@ -45,6 +45,11 @@ struct Seen {
     online: BTreeSet<Time>,
 }
 
+/// Computers that hold each of this account's records.
+type Receipts = HashMap<RecordId, BTreeSet<String>>;
+/// Computers counted for one record. More makes no difference to its author.
+pub const MAX_RECEIPTS: usize = 100;
+
 /// When a record reached this peer. Unlike the time inside the record, its
 /// author cannot choose this one.
 #[derive(Serialize, Deserialize)]
@@ -101,6 +106,7 @@ pub struct Replica {
     sealed: HashSet<RecordId>,
     /// Records turned down, so that they are not fetched again on every sync.
     skipped: HashSet<RecordId>,
+    receipts: Receipts,
 }
 
 impl Replica {
@@ -134,6 +140,7 @@ impl Replica {
             community,
             settings: Settings::default(),
             seen: folder.load("seen.json")?,
+            receipts: folder.load("receipts.json")?,
             folder,
             me,
             arrived: HashMap::new(),
@@ -282,6 +289,37 @@ impl Replica {
         }
         let _lock = self.folder.lock()?;
         self.change_seen(|seen| _ = seen.online.insert(now.day()))
+    }
+
+    /// This account's records that others can already get here.
+    pub fn own_offered(&self, now: Time) -> Vec<RecordId> {
+        let Some(me) = &self.me else { return Vec::new() };
+        self.passed_on(me, now).iter().map(|r| r.id).collect()
+    }
+
+    /// Notes which of this account's records another computer turned out to hold.
+    pub fn confirm(&mut self, peer: &str, held: impl IntoIterator<Item = RecordId>) -> Result<()> {
+        let mut changed = false;
+        for id in held {
+            let peers = self.receipts.entry(id).or_default();
+            changed |= peers.len() < MAX_RECEIPTS && peers.insert(peer.to_owned());
+        }
+        if changed {
+            let _lock = self.folder.lock()?;
+            self.folder.save("receipts.json", &self.receipts)?;
+        }
+        Ok(())
+    }
+
+    /// Other computers known to hold this record of the owner's. `None` for a
+    /// record by someone else.
+    pub fn receipts(&self, record: &Record) -> Option<usize> {
+        (Some(record.author()) == self.me).then(|| self.receipts.get(&record.id).map_or(0, BTreeSet::len))
+    }
+
+    /// Grows with every receipt.
+    pub fn all_receipts(&self) -> usize {
+        self.receipts.values().map(BTreeSet::len).sum()
     }
 
     /// Writes a record as this account. Solves the puzzle without holding the

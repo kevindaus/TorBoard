@@ -1,18 +1,23 @@
 <script setup lang="ts">
-import { nextTick, reactive, watch } from "vue";
+import { nextTick, reactive, ref, watch } from "vue";
 import AuthorLine from "./AuthorLine.vue";
 import Avatar from "./Avatar.vue";
-import { getWhole, print, type Community, type Entry } from "./engine";
+import { getWhole, print, type Community, type Entry, type Writing } from "./engine";
 import { useLatest } from "./latest";
+import Reply from "./Reply.vue";
 import type { Place } from "./tabs";
 import { useTask } from "./task";
 import { count } from "./text";
+import WritingCard from "./WritingCard.vue";
 
-const { community, post } = defineProps<{ community: Community; post: string }>();
-const emit = defineEmits<{ go: [place: Place]; ready: [] }>();
+const { community, post } = defineProps<{ community: Community; post: string; writing: Writing[] }>();
+const emit = defineEmits<{ go: [place: Place]; ready: []; changed: [] }>();
+/** The reply that the reader is answering. */
+const to = ref<string>();
 
 const { data, problem } = useLatest(() => {
   void community.records;
+  void community.receipts;
   return getWhole(community.id, post);
 });
 watch(data, () => nextTick(() => emit("ready")), { once: true });
@@ -24,6 +29,14 @@ const today = () => new Date().toLocaleDateString();
 const revealed = reactive(new Set<string>());
 const originals = reactive(new Set<string>());
 const toggle = (set: Set<string>, id: string) => (set.has(id) ? set.delete(id) : set.add(id));
+
+const MOST = 100;
+const arrived = (computers: number) =>
+  computers >= MOST
+    ? `On ${MOST} or more other computers`
+    : computers
+      ? `On ${count(computers, "other computer")}`
+      : "Not on another computer yet";
 
 const why = (entry: Entry) => entry.hidden ?? (entry.withdrawn ? "Taken back by its author." : undefined);
 </script>
@@ -73,10 +86,22 @@ const why = (entry: Entry) => entry.hidden ?? (entry.withdrawn ? "Taken back by 
               <template v-else>Replying to a message that is not shown</template>
             </p>
             <p class="text">{{ entry.text }}</p>
+            <p class="under muted">
+              <button v-if="entry.id !== post" class="link" @click="to = entry.id">Reply</button>
+              <span v-if="entry.received !== null" class="screen">{{ arrived(entry.received) }}</span>
+            </p>
             <p v-if="originals.has(entry.id)" class="original muted">Before: {{ entry.original }}</p>
           </div>
         </article>
       </template>
+      <WritingCard v-for="w in writing" :key="w.id" :writing="w" @changed="emit('changed')" />
+      <Reply
+        v-model:to="to"
+        :community="community.id"
+        :post="post"
+        :entries="data.entries"
+        @changed="emit('changed')"
+      />
     </template>
   </div>
 </template>
