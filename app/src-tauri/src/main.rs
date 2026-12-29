@@ -4,6 +4,7 @@
 mod engine;
 mod keys;
 mod map;
+mod updates;
 mod vpn;
 
 use engine::{Activity, Engine, Problem, View, Ways};
@@ -165,6 +166,7 @@ fn main() {
     #[cfg(target_os = "macos")]
     let builder = builder.menu(menu);
     let app = builder
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             view,
             create_account,
@@ -186,7 +188,11 @@ fn main() {
             pause,
             rename,
             ways,
-            keep_to
+            keep_to,
+            updates::updates,
+            updates::look_for_updates_automatically,
+            updates::look_for_update,
+            updates::install_update
         ])
         .setup(|app| {
             // The same variable as the command-line tool, so both can share a folder.

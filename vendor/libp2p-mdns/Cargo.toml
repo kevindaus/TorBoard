@@ -103,4 +103,5 @@ level = "allow"
 priority = -1
 
 [lints.rust]
+unreachable_code = "allow"
 unreachable_pub = "warn"

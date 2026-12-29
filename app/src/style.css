@@ -941,3 +941,23 @@ select {
   letter-spacing: -0.2px;
   white-space: nowrap;
 }
+
+.notes {
+  white-space: pre-wrap;
+}
+
+.choice .button {
+  justify-self: start;
+  margin-top: 6px;
+}
+
+.check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.check input {
+  flex: none;
+  width: auto;
+}

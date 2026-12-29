@@ -8,17 +8,19 @@ license.workspace = true
 repository.workspace = true
 
 [build-dependencies]
-tauri-build = "2.8.1"
+tauri-build = { version = "2.8.1", features = [] }
 
 [dependencies]
 anyhow.workspace = true
+base64 = "0.23.1"
 futures = "0.3.34"
 getrandom = "0.4.4"
 hex.workspace = true
 keyring = "4.2.0"
 serde.workspace = true
 serde_json.workspace = true
-tauri = "2.13.1"
+tauri = { version = "2.13.1", features = [] }
+tauri-plugin-updater = "2.14.1"
 tokio.workspace = true
 torboard-core.workspace = true
 torboard-engine.workspace = true

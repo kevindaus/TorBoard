@@ -5,7 +5,7 @@ import AddCommunity from "./AddCommunity.vue";
 import Avatar from "./Avatar.vue";
 import BackupWords from "./BackupWords.vue";
 import Dialog from "./Dialog.vue";
-import { asProblem, cancelCommunity, getView, type Sort, type View } from "./engine";
+import { asProblem, cancelCommunity, getView, lookForUpdate, type Release, type Sort, type View } from "./engine";
 import Invite from "./Invite.vue";
 import MainTopics from "./MainTopics.vue";
 import MapPage from "./MapPage.vue";
@@ -17,6 +17,7 @@ import { useTabs, type Place } from "./tabs";
 import { count, initials, tileColor } from "./text";
 
 const REFRESH_MS = 2000;
+const LOOK_FOR_UPDATES_MS = 6 * 60 * 60 * 1000;
 
 const view = ref<View>({
   state: "starting",
@@ -79,6 +80,20 @@ function onScroll() {
 let timer: ReturnType<typeof setTimeout> | undefined;
 let gone = false;
 
+// A failed look is no news. The settings page says more when asked.
+const release = ref<Release | null>(null);
+let looking: ReturnType<typeof setInterval> | undefined;
+const look = async () => (release.value = (await lookForUpdate(false).catch(() => null)) ?? release.value);
+watch(
+  () => view.value.state === "running",
+  (running) => {
+    clearInterval(looking);
+    if (!running) return;
+    look();
+    looking = setInterval(look, LOOK_FOR_UPDATES_MS);
+  },
+);
+
 async function refresh() {
   clearTimeout(timer);
   try {
@@ -115,6 +130,7 @@ onUnmounted(() => {
   window.removeEventListener("keydown", onKey);
   gone = true;
   clearTimeout(timer);
+  clearInterval(looking);
 });
 </script>
 
@@ -186,6 +202,9 @@ onUnmounted(() => {
       <footer>
         <button class="net" title="See what TorBoard is doing" @click="go({ page: 'activity' })">
           <span role="status"><span class="dot" :class="view.vpn_off ? 'starting' : view.state" />{{ network }}</span>
+        </button>
+        <button v-if="release" class="button go" @click="go({ page: 'settings' })">
+          Version {{ release.version }} is available
         </button>
         <p v-if="view.me" class="who">
           <Avatar :tag="view.me.tag" />
@@ -271,6 +290,7 @@ onUnmounted(() => {
         <ActivityPage v-else-if="here.page === 'activity'" :communities="communities" @changed="refresh" />
         <SettingsPage
           v-else-if="here.page === 'settings' && view.me"
+          v-model:release="release"
           :me="view.me"
           :folder="view.folder"
           @changed="refresh"

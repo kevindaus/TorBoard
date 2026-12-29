@@ -2,7 +2,7 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import { afterEach, expect, test } from "vitest";
 import App from "./App.vue";
-import type { Activity, Card, CommunityMap, Community, Entry, View, Ways } from "./engine";
+import type { Activity, Card, CommunityMap, Community, Entry, Updates, View, Ways } from "./engine";
 
 const running: View = {
   state: "running",
@@ -33,7 +33,14 @@ type Answers = Record<string, (args: any) => unknown>;
 async function show(change: Partial<View>, answers: (view: View) => Answers = () => ({})) {
   const view = { ...running, ...change };
   const ways: Ways = { supported: true, vpns: [], only: null };
-  const nothing = { ways: () => ways, main_topics: () => [], posts: () => ({ cards: [], total: 0, hidden: 0 }) };
+  const updates: Updates = { version: "0.1.0", possible: true, automatic: true, vpn_only: false };
+  const nothing = {
+    ways: () => ways,
+    updates: () => updates,
+    look_for_update: () => null,
+    main_topics: () => [],
+    posts: () => ({ cards: [], total: 0, hidden: 0 }),
+  };
   const known: Answers = { ...nothing, ...answers(view) };
   mockIPC((command, args) => (command === "view" ? { ...view } : known[command]!(args)));
   app = mount(App);
@@ -249,6 +256,23 @@ test("changes the nickname and keeps to a VPN", async () => {
   await flushPromises();
   expect(app.findAll(".choice")[1]!.attributes("aria-pressed")).toBe("true");
   expect(app.get("aside [role=status]").text()).toBe("Offline: your VPN is off");
+});
+
+test("offers an update and installs it only when told to", async () => {
+  const installed: string[] = [];
+  const asked: boolean[] = [];
+  const app = await show({}, () => ({
+    look_for_update: (args) => (asked.push(args.asked), { version: "0.2.0", notes: "Printing" }),
+    install_update: ({ version }) => void installed.push(version),
+  }));
+  expect(asked).toEqual([false]);
+  await app.get("aside footer .go").trigger("click");
+  await flushPromises();
+  expect(app.get(".settings").text()).toContain("Printing");
+  expect(installed).toEqual([]);
+  await app.get(".settings .go").trigger("click");
+  await flushPromises();
+  expect(installed).toEqual(["0.2.0"]);
 });
 
 const words = "one two three four five six seven eight nine ten eleven twelve".split(" ");

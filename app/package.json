@@ -8,7 +8,8 @@
     "dev": "vite",
     "build": "vue-tsc --noEmit && vite build",
     "test": "vitest run",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "release": "node release.mjs"
   },
   "dependencies": {
     "@fontsource-variable/figtree": "^6.0.0",

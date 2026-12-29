@@ -2,10 +2,12 @@
 import { ref } from "vue";
 import Avatar from "./Avatar.vue";
 import ConnectionChoice from "./ConnectionChoice.vue";
-import { rename, type Me } from "./engine";
+import { rename, type Me, type Release } from "./engine";
 import { useTask } from "./task";
+import UpdateChoice from "./UpdateChoice.vue";
 
 const { me } = defineProps<{ me: Me; folder: string }>();
+const release = defineModel<Release | null>("release", { required: true });
 const emit = defineEmits<{ changed: []; backup: [] }>();
 const { busy, problem, run } = useTask();
 const nickname = ref(me.nickname);
@@ -73,6 +75,10 @@ const copy = () =>
       <h2>Storage</h2>
       <p>Communities are saved as plain text that you can open in any editor.</p>
       <p class="mono">{{ folder }}</p>
+    </section>
+    <section>
+      <h2>Updates</h2>
+      <UpdateChoice v-model="release" />
     </section>
   </div>
 </template>

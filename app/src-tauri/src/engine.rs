@@ -81,6 +81,8 @@ struct Saved {
     port: Option<u16>,
     /// The VPN to keep to.
     only_device: Option<String>,
+    /// Look for updates only when asked.
+    no_update_checks: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -187,6 +189,7 @@ pub struct Engine {
     opened: OnceLock<Opened>,
     saved: Mutex<Saved>,
     changed: Notify,
+    stopping: AtomicBool,
     /// Replaced when the way to connect changes.
     member: Mutex<Option<Arc<Member>>>,
     problem: OnceLock<String>,
@@ -250,6 +253,7 @@ impl Engine {
             opened: OnceLock::new(),
             saved: Mutex::default(),
             changed: Notify::new(),
+            stopping: AtomicBool::new(false),
             member: Mutex::default(),
             problem: OnceLock::new(),
             founding: Mutex::default(),
@@ -261,7 +265,11 @@ impl Engine {
 
     /// Waits until the owner is ready, then stays online until the app closes.
     pub async fn run(&self, connect: Connect) {
-        let problem = match self.serve(connect).await {
+        let result = self.serve(connect).await;
+        if self.stopping.load(Ordering::Relaxed) {
+            return;
+        }
+        let problem = match result {
             Ok(()) => "The network stopped.".to_owned(),
             Err(error) => format!("{error:#}"),
         };
@@ -492,6 +500,40 @@ impl Engine {
         self.change(|saved| saved.nickname = nickname)
     }
 
+    pub fn looks_for_updates(&self) -> bool {
+        !lock(&self.saved).no_update_checks
+    }
+
+    pub fn look_for_updates(&self, on: bool) -> Result<()> {
+        self.change(|saved| saved.no_update_checks = !on)
+    }
+
+    /// The check cannot be kept to a VPN, and GitHub sees who asks.
+    pub fn may_ask_github(&self) -> Result<()> {
+        let saved = lock(&self.saved);
+        ensure!(saved.online, "TorBoard is still offline.");
+        ensure!(
+            saved.only_device.is_none(),
+            "TorBoard can't look for updates while it connects only through your VPN."
+        );
+        Ok(())
+    }
+
+    /// Waits until `may_ask_github` says no.
+    pub async fn must_not_ask_github(&self) {
+        while self.may_ask_github().is_ok() {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    }
+
+    /// Unfinished writing is lost when the app closes.
+    pub fn ready_to_restart(&self) -> Result<()> {
+        let busy = lock(&self.founding).as_ref().is_some_and(|(f, _)| f.problem.is_none())
+            || lock(&self.writing).iter().any(|w| w.problem.is_none());
+        ensure!(!busy, "TorBoard is still working on something you wrote. Install the update when that is done.");
+        Ok(())
+    }
+
     pub fn ways(&self) -> Ways {
         let only = lock(&self.saved).only_device.clone();
         let mut vpns = vpn::all();
@@ -702,6 +744,7 @@ impl Engine {
     }
 
     pub async fn stop(&self) {
+        self.stopping.store(true, Ordering::Relaxed);
         self.cancel_founding();
         if let Ok(member) = self.member() {
             _ = timeout(STOP_WITHIN, member.stop()).await;

@@ -57,6 +57,25 @@ It stays offline until you have an account and agree to go online. The account's
 
 Pull requests build the app on Windows, macOS and Linux and check that it opens.
 
+## Releases
+
+Installed apps look for a newer [release](https://github.com/kevindaus/TorBoard/releases) when they start and every 6 hours, and install it when their owner says so. They refuse anything not signed with the project's key. Whoever has that key decides what runs on everyone's computer, so it stays off GitHub.
+
+Once, before the first release:
+
+1. In `app`, run `npm run tauri signer generate -- -w ~/torboard.key` and choose a password. Do the same for a spare, `~/torboard-spare.key`.
+2. Put the contents of `torboard.key.pub` and `torboard-spare.key.pub` on their own lines in `app/src-tauri/update-keys.txt`, and commit that. Until then, installed apps cannot update themselves.
+3. Move the spare to a USB stick kept somewhere else. If both keys are lost, installed apps can never update again.
+
+For each release:
+
+1. Set the new version in `Cargo.toml` and commit it.
+2. `git tag v0.2.0 && git push origin v0.2.0`. GitHub builds the installers and puts them in a draft release.
+3. Try the installers and edit the release's notes, which the app shows.
+4. In `app`, run `npm run release -- v0.2.0 ~/torboard.key`. It needs [`gh`](https://cli.github.com). It signs the installers on your computer and publishes the release.
+
+The app never contacts GitHub while it is limited to a VPN, because that request could leave by the normal connection.
+
 ## Test between two homes
 
 This is the one Phase 2 check that a single computer cannot do. It needs two homes on different internet connections, and a third peer that both can reach, such as a small rented server. The third peer only introduces them.

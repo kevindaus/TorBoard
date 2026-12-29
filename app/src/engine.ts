@@ -187,3 +187,22 @@ export interface Ways {
 export const rename = (nickname: string) => invoke("rename", { nickname });
 export const getWays = () => invoke<Ways>("ways");
 export const keepTo = (vpn: string | null) => invoke("keep_to", { vpn });
+
+export interface Updates {
+  version: string;
+  /** Whether this copy can check an update's signature. */
+  possible: boolean;
+  automatic: boolean;
+  vpn_only: boolean;
+}
+
+export interface Release {
+  version: string;
+  notes: string;
+}
+
+export const getUpdates = () => invoke<Updates>("updates");
+export const lookForUpdatesAutomatically = (on: boolean) => invoke("look_for_updates_automatically", { on });
+/** `asked` is false when nobody pressed anything. */
+export const lookForUpdate = (asked: boolean) => invoke<Release | null>("look_for_update", { asked });
+export const installUpdate = (version: string) => invoke("install_update", { version });
