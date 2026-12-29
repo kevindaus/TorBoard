@@ -8,6 +8,7 @@ import Dialog from "./Dialog.vue";
 import {
   asProblem,
   cancelCommunity,
+  finishTour,
   getView,
   lookForUpdate,
   print,
@@ -23,6 +24,7 @@ import PostThread from "./PostThread.vue";
 import SettingsPage from "./SettingsPage.vue";
 import SignUp from "./SignUp.vue";
 import { useTabs, type Place } from "./tabs";
+import Tour from "./Tour.vue";
 import { count, initials, tileColor } from "./text";
 
 const REFRESH_MS = 2000;
@@ -33,6 +35,7 @@ const view = ref<View>({
   problem: null,
   folder: "",
   vpn_off: false,
+  toured: true,
   me: null,
   connected: 0,
   communities: [],
@@ -40,7 +43,7 @@ const view = ref<View>({
   writing: [],
 });
 const communities = computed(() => view.value.communities);
-const dialog = ref<"add" | "backup" | "invite">();
+const dialog = ref<"add" | "backup" | "invite" | "tour">();
 const { tabs, at, current, add, go, back, forward, close, press } = useTabs();
 const here = computed(() => current.value.here);
 const sort = ref<Sort>("latest_reply");
@@ -139,6 +142,19 @@ function creating() {
 
 async function cancel() {
   await cancelCommunity();
+  await refresh();
+}
+
+// Once, for people who have just signed up.
+watch(
+  () => view.value.state === "running" && !view.value.toured,
+  (first) => {
+    if (first) dialog.value ??= "tour";
+  },
+);
+async function toured() {
+  dialog.value = undefined;
+  await finishTour().catch(() => {});
   await refresh();
 }
 
@@ -315,6 +331,7 @@ onUnmounted(() => {
           :folder="view.folder"
           @changed="refresh"
           @backup="dialog = 'backup'"
+          @tour="dialog = 'tour'"
         />
         <PostThread
           v-else-if="open && here.post"
@@ -373,6 +390,7 @@ onUnmounted(() => {
       </main>
     </div>
 
+    <Tour v-if="dialog === 'tour'" :shortcut="shortcut" @done="toured" />
     <Dialog v-if="dialog === 'add'" title="Join or create a community" @close="dialog = undefined">
       <AddCommunity @joined="joined" @creating="creating" />
     </Dialog>

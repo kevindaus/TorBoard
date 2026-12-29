@@ -88,6 +88,8 @@ export interface View {
   folder: string;
   /** The VPN that TorBoard keeps to is off. */
   vpn_off: boolean;
+  /** The tutorial was finished or skipped. */
+  toured: boolean;
   me: Me | null;
   connected: number;
   communities: Community[];
@@ -209,3 +211,5 @@ export const installUpdate = (version: string) => invoke("install_update", { ver
 
 /** Opens the print window of the operating system. */
 export const print = () => invoke("print");
+
+export const finishTour = () => invoke("finish_tour");

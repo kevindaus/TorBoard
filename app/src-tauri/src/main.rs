@@ -137,6 +137,11 @@ async fn keep_to(app: App<'_>, vpn: Option<String>) -> Result<(), Problem> {
     wait(app, move |e| Ok(e.keep_to(vpn)?)).await
 }
 
+#[tauri::command]
+async fn finish_tour(app: App<'_>) -> Result<(), Problem> {
+    wait(app, |e| Ok(e.finish_tour()?)).await
+}
+
 /// `window.print()` does nothing in a Mac app.
 #[tauri::command]
 async fn print(window: tauri::WebviewWindow) -> Result<(), Problem> {
@@ -196,6 +201,7 @@ fn main() {
             ways,
             keep_to,
             print,
+            finish_tour,
             updates::updates,
             updates::look_for_updates_automatically,
             updates::look_for_update,

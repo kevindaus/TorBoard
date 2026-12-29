@@ -9,6 +9,7 @@ const running: View = {
   problem: null,
   folder: "/data",
   vpn_off: false,
+  toured: true,
   me: { nickname: "kevin", tag: "7f3a-9c2e-11d0-4b7c", backed_up: true, in_file: false },
   connected: 1,
   communities: [],
@@ -158,6 +159,24 @@ test("shows hidden, withdrawn and original texts only on request", async () => {
   for (const button of app.findAll(".collapsed button")) await button.trigger("click");
   await press("Edited");
   for (const secret of ["Text b", "Text c", "<b>First try</b>"]) expect(text()).toContain(secret);
+});
+
+test("shows newcomers a tutorial once, which they can skip", async () => {
+  const app = await show({ toured: false }, (view) => ({ finish_tour: () => void (view.toured = true) }));
+  expect(app.get(".tour").text()).toContain("1 of 4");
+  for (let step = 1; step < 4; step++) await app.get(".tour .go").trigger("click");
+  expect(app.get(".tour .go").text()).toBe("Done");
+  expect(app.find(".tour .plain").exists()).toBe(false);
+  await app.get(".tour .go").trigger("click");
+  await flushPromises();
+  expect(app.find(".tour").exists()).toBe(false);
+
+  await app.get("[aria-label=Settings]").trigger("click");
+  await flushPromises();
+  await app.findAll(".settings button").at(-1)!.trigger("click");
+  await app.get(".tour .plain").trigger("click");
+  await flushPromises();
+  expect(app.find(".tour").exists()).toBe(false);
 });
 
 test("prints a thread, and nothing else", async () => {

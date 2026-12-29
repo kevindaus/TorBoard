@@ -8,7 +8,7 @@ import UpdateChoice from "./UpdateChoice.vue";
 
 const { me } = defineProps<{ me: Me; folder: string }>();
 const release = defineModel<Release | null>("release", { required: true });
-const emit = defineEmits<{ changed: []; backup: [] }>();
+const emit = defineEmits<{ changed: []; backup: []; tour: [] }>();
 const { busy, problem, run } = useTask();
 const nickname = ref(me.nickname);
 const saved = ref(false);
@@ -79,6 +79,12 @@ const copy = () =>
     <section>
       <h2>Updates</h2>
       <UpdateChoice v-model="release" />
+    </section>
+    <section>
+      <h2>Tutorial</h2>
+      <div class="bar">
+        <button class="button" @click="emit('tour')">Show the tutorial again</button>
+      </div>
     </section>
   </div>
 </template>

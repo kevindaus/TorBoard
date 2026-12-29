@@ -34,7 +34,7 @@ Everything is stored in `torboard-data` as plain text, apart from `account.key`,
 
 ## The desktop app
 
-The `app` folder holds the start of the desktop app. It runs the same engine as the command-line tool. You can create or restore an account, create, join and invite people to communities, and read them, also without internet. A map shows the communities that members have linked to, and an activity page shows what is being copied. Settings can limit the app to a VPN, on Linux only so far. It cannot write posts yet, so use the command-line tool for that.
+The `app` folder holds the start of the desktop app. It runs the same engine as the command-line tool. You can create or restore an account, create, join and invite people to communities, and read them, also without internet. A map shows the communities that members have linked to, and an activity page shows what is being copied. Settings can limit the app to a VPN, on Linux only so far. A thread can be printed or saved as PDF, and a short tutorial greets newcomers. It cannot write posts yet, so use the command-line tool for that.
 
 You need Rust, [Node.js](https://nodejs.org) 22 or newer, and [what Tauri needs](https://v2.tauri.app/start/prerequisites/) on your operating system.
 

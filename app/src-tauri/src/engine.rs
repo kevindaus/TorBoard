@@ -83,6 +83,8 @@ struct Saved {
     only_device: Option<String>,
     /// Look for updates only when asked.
     no_update_checks: bool,
+    /// The tutorial was finished or skipped.
+    toured: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -158,6 +160,8 @@ pub struct View {
     pub me: Option<Me>,
     /// The VPN that TorBoard keeps to is off.
     pub vpn_off: bool,
+    /// The tutorial was finished or skipped.
+    pub toured: bool,
     /// Computers connected right now.
     pub connected: usize,
     pub communities: Vec<Summary>,
@@ -416,6 +420,7 @@ impl Engine {
             state,
             problem,
             folder: self.folder.clone(),
+            toured: saved.toured,
             vpn_off: saved.only_device.as_deref().is_some_and(|d| vpn::index(d).is_none()),
             me: saved.account.map(|id| Me {
                 nickname: saved.nickname,
@@ -498,6 +503,10 @@ impl Engine {
     pub fn rename(&self, nickname: &str) -> Result<()> {
         let nickname = check_nickname(nickname)?;
         self.change(|saved| saved.nickname = nickname)
+    }
+
+    pub fn finish_tour(&self) -> Result<()> {
+        self.change(|saved| saved.toured = true)
     }
 
     pub fn looks_for_updates(&self) -> bool {

@@ -1031,3 +1031,44 @@ select {
     break-after: avoid;
   }
 }
+
+.tour {
+  width: 100vw;
+  height: 100vh;
+  max-width: none;
+  max-height: none;
+  padding: 0;
+  overflow: hidden;
+  background: none;
+  border: 0;
+}
+
+.tour::backdrop {
+  background: none;
+}
+
+.lit {
+  position: fixed;
+  border-radius: 6px;
+  box-shadow:
+    0 0 0 2px var(--accent),
+    0 0 0 200vmax #000a;
+}
+
+.tip {
+  position: fixed;
+  display: grid;
+  gap: 8px;
+  padding: 18px;
+  color: #e9ebee;
+  background: #30343a;
+  border-radius: 10px;
+}
+
+.tip h2 {
+  font-size: 18px;
+}
+
+.tip .bar {
+  margin-top: 6px;
+}
