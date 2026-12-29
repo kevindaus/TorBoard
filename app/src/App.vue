@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, useTemplateRef, watch } from "vue";
+import ActivityPage from "./ActivityPage.vue";
 import AddCommunity from "./AddCommunity.vue";
 import Avatar from "./Avatar.vue";
 import BackupWords from "./BackupWords.vue";
@@ -7,14 +8,14 @@ import Dialog from "./Dialog.vue";
 import { asProblem, cancelCommunity, getView, type Sort, type View } from "./engine";
 import Invite from "./Invite.vue";
 import MainTopics from "./MainTopics.vue";
+import MapPage from "./MapPage.vue";
 import PostList from "./PostList.vue";
 import PostThread from "./PostThread.vue";
 import SignUp from "./SignUp.vue";
 import { useTabs, type Place } from "./tabs";
-import { count } from "./text";
+import { count, initials, tileColor } from "./text";
 
 const REFRESH_MS = 2000;
-const COLORS = ["#2f6f9f", "#7a4fa3", "#a8443f", "#94620f", "#3d7a4a", "#8a5136", "#5b5fa8", "#9a3f72"];
 
 const view = ref<View>({
   state: "starting",
@@ -24,6 +25,7 @@ const view = ref<View>({
   connected: 0,
   communities: [],
   founding: null,
+  writing: [],
 });
 const communities = computed(() => view.value.communities);
 const dialog = ref<"add" | "backup" | "invite">();
@@ -48,13 +50,9 @@ const network = computed(() => {
   return connected ? `Connected to ${count(connected, "computer")}` : "Looking for others";
 });
 
-function initials(name: string) {
-  const words = name.trim().split(/\s+/);
-  const letters = words.length > 1 ? words.slice(0, 2).map((w) => [...w][0]) : [...(words[0] ?? "")].slice(0, 2);
-  return letters.join("");
-}
-
-const name = (place: Place) => place.post?.title ?? place.mainTopic ?? find(place.community)?.name ?? "Home";
+const PAGES = { map: "Explore communities", activity: "Activity" };
+const name = (place: Place) =>
+  place.page ? PAGES[place.page] : (place.post?.title ?? place.mainTopic ?? find(place.community)?.name ?? "Home");
 
 // Going back to a list returns the reader to the same spot in it. The list has
 // to load first, and until then its position means nothing.
@@ -74,8 +72,6 @@ function ready() {
 function onScroll() {
   if (placed && main.value) here.value.scroll = main.value.scrollTop;
 }
-
-const color = (id: string) => COLORS[parseInt(id.slice(0, 2), 16) % COLORS.length];
 
 let timer: ReturnType<typeof setTimeout> | undefined;
 let gone = false;
@@ -123,7 +119,7 @@ onUnmounted(() => {
   <SignUp v-if="view.state === 'signing_up'" :me="view.me" @changed="refresh" />
   <template v-else>
     <nav class="rail" aria-label="Communities">
-      <button class="tile home" :class="{ on: !open }" aria-label="Home" title="Home" @click="go({})">
+      <button class="tile home" :class="{ on: !open && !here.page }" aria-label="Home" title="Home" @click="go({})">
         <svg width="26" height="26" viewBox="0 0 28 28" aria-hidden="true">
           <path d="M3 5h22v13H14l-6 6v-6H3z" fill="currentColor" />
           <path class="lines" d="M8 10h12M8 14h7" stroke-width="2" />
@@ -135,7 +131,7 @@ onUnmounted(() => {
         :key="c.id"
         class="tile"
         :class="{ on: c.id === here.community }"
-        :style="{ background: color(c.id) }"
+        :style="{ background: tileColor(c.id) }"
         :aria-label="c.name"
         :title="c.name"
         @click="go({ community: c.id })"
@@ -152,6 +148,30 @@ onUnmounted(() => {
       >
         +
       </button>
+      <button
+        v-if="communities.length"
+        class="tile add"
+        :class="{ on: here.page === 'map' }"
+        aria-label="Explore communities"
+        title="Explore communities"
+        @click="go({ page: 'map' })"
+        @click.middle="add({ page: 'map' })"
+      >
+        <svg
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          aria-hidden="true"
+        >
+          <path d="M7 7l10 3M7 8l4 9M16 11l-4 6" />
+          <circle cx="6" cy="6" r="3" />
+          <circle cx="18" cy="10" r="3" />
+          <circle cx="11" cy="18" r="3" />
+        </svg>
+      </button>
     </nav>
 
     <aside>
@@ -161,7 +181,9 @@ onUnmounted(() => {
         <MainTopics v-if="open" :key="open.id" :community="open" :place="here" @go="go" @add="add" />
       </div>
       <footer>
-        <p role="status"><span class="dot" :class="view.state" />{{ network }}</p>
+        <button class="net" title="See what TorBoard is doing" @click="go({ page: 'activity' })">
+          <span role="status"><span class="dot" :class="view.state" />{{ network }}</span>
+        </button>
         <p v-if="view.me" class="who">
           <Avatar :tag="view.me.tag" />
           <span
@@ -220,6 +242,15 @@ onUnmounted(() => {
           <p class="muted">Close the app and open it again to retry.</p>
         </template>
         <h1 v-else-if="view.state === 'starting'">Starting…</h1>
+        <MapPage
+          v-else-if="here.page === 'map'"
+          :communities="communities"
+          :writing="view.writing"
+          @go="go"
+          @joined="joined"
+          @changed="refresh"
+        />
+        <ActivityPage v-else-if="here.page === 'activity'" :communities="communities" @changed="refresh" />
         <PostThread
           v-else-if="open && here.post"
           :key="`${current.key} ${here.post.id}`"

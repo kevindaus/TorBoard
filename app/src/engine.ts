@@ -10,6 +10,8 @@ export interface Community {
   replies: number;
   /** Grows with every change to what there is to read. */
   records: number;
+  /** Neither fetching nor sharing, because the reader said so. */
+  paused: boolean;
 }
 
 export interface MainTopic {
@@ -88,6 +90,54 @@ export interface View {
   connected: number;
   communities: Community[];
   founding: { name: string; problem: string | null } | null;
+  writing: Writing[];
+}
+
+/** Something being written, which takes some computing first. */
+export interface Writing {
+  id: number;
+  community: string;
+  /** Such as "the link to Linux". */
+  what: string;
+  /** The first one in a community takes minutes. */
+  first: boolean;
+  problem: string | null;
+}
+
+export interface MapPlace {
+  id: string;
+  name: string;
+  description: string;
+  /** Links away from a joined community. */
+  steps: number;
+  known: "joined" | "found" | "unreachable";
+  /** For joining it. */
+  link: string;
+}
+
+export interface CommunityMap {
+  places: MapPlace[];
+  links: [from: string, to: string][];
+  loops: string[][];
+  more: boolean;
+}
+
+export type Event = { time: string } & (
+  | { kind: "synced" | "arrived"; community: string; records: number }
+  | { kind: "written"; community: string; records: number; sent: boolean }
+  | { kind: "connected" }
+  | { kind: "sharing"; community: string }
+);
+
+export interface Activity {
+  copies: {
+    id: string;
+    bytes: number;
+    shared_files: number;
+    syncing: { progress: [done: number, wanted: number] | null; last: string | null };
+  }[];
+  contacts: { ip: string | null; peer: string }[];
+  events: Event[];
 }
 
 /** What a refused call throws. */
@@ -116,3 +166,9 @@ export const getInvite = (community: string) => invoke<string>("invite", { commu
 export const getMainTopics = (community: string) => invoke<MainTopic[]>("main_topics", { community });
 export const getPosts = (community: string, query: Query) => invoke<Posts>("posts", { community, query });
 export const getWhole = (community: string, post: string) => invoke<Whole>("whole", { community, post });
+/** With 0 steps, only what this computer knows already. */
+export const explore = (steps: number) => invoke<CommunityMap>("explore", { steps });
+export const linkCommunities = (from: string, to: string) => invoke("link_communities", { from, to });
+export const dismissWriting = (id: number) => invoke("dismiss_writing", { id });
+export const getActivity = () => invoke<Activity>("activity");
+export const pause = (community: string, paused: boolean) => invoke("pause", { community, paused });

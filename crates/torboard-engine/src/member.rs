@@ -3,6 +3,7 @@
 
 use crate::{
     Replica,
+    activity::{Event, Log, Syncing, What},
     limit::Limiter,
     replica::{Adopted, CardLines},
     sync::{Asker, answer},
@@ -91,6 +92,7 @@ impl Default for Timing {
 struct Joined {
     replica: Mutex<Replica>,
     links: Mutex<Links>,
+    syncing: Mutex<Syncing>,
 }
 
 #[derive(Default)]
@@ -109,6 +111,17 @@ pub struct Summary {
     pub replies: usize,
     /// Grows with every change to what there is to read.
     pub records: usize,
+    pub paused: bool,
+}
+
+/// One community's copy on this computer.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Copy {
+    pub id: RecordId,
+    pub bytes: u64,
+    /// History files offered over BitTorrent.
+    pub shared_files: usize,
+    pub syncing: Syncing,
 }
 
 pub struct Member {
@@ -120,6 +133,7 @@ pub struct Member {
     joined: Mutex<HashMap<RecordId, Arc<Joined>>>,
     limiter: Limiter<Source>,
     answers: Semaphore,
+    log: Log,
 }
 
 fn topic(community: &RecordId) -> String {
@@ -140,6 +154,10 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Joined {
+    fn is_paused(&self) -> bool {
+        self.with(|r| r.settings.paused)
+    }
+
     fn with<T>(&self, work: impl FnOnce(&mut Replica) -> T) -> T {
         block_in_place(|| work(&mut lock(&self.replica)))
     }
@@ -162,6 +180,7 @@ impl Member {
             joined: Mutex::default(),
             limiter: Limiter::default(),
             answers: Semaphore::new(MAX_ANSWERS),
+            log: Log::default(),
         }
     }
 
@@ -183,11 +202,33 @@ impl Member {
                 topics: r.community.count(Kind::Topic),
                 replies: r.community.count(Kind::Post),
                 records: r.community.len(),
+                paused: r.settings.paused,
             })
         };
         let mut found: Vec<_> = self.all_joined().into_iter().map(summary).collect();
         found.sort_by_cached_key(|s| (s.name.to_lowercase(), s.id));
         found
+    }
+
+    /// The size and state of every copy on this computer.
+    pub fn copies(&self) -> Vec<Copy> {
+        let copy = |(id, joined): (RecordId, Arc<Joined>)| {
+            let (bytes, shared_files) = joined.with(|r| (r.folder().size(), r.shareable().len()));
+            let shared_files = if self.torrents.is_some() { shared_files } else { 0 };
+            Copy { id, bytes, shared_files, syncing: *lock(&joined.syncing) }
+        };
+        self.all_joined().into_iter().map(copy).collect()
+    }
+
+    /// What happened since the program started, the newest first.
+    pub fn events(&self) -> Vec<Event> {
+        self.log.events()
+    }
+
+    /// Stops or resumes fetching and sharing one community.
+    pub fn pause(&self, community: &RecordId, paused: bool) -> Result<()> {
+        let joined = self.joined(community).context("not a member")?;
+        joined.with(|r| r.change_settings(|s| s.paused = paused))
     }
 
     /// Looks something up in one community. Works without a connection.
@@ -215,6 +256,15 @@ impl Member {
 
     fn joined(&self, community: &RecordId) -> Option<Arc<Joined>> {
         lock(&self.joined).get(community).cloned()
+    }
+
+    /// A community that others may ask about.
+    fn open(&self, community: &RecordId) -> Result<Arc<Joined>> {
+        self.joined(community).filter(|j| !j.is_paused()).context("not a member")
+    }
+
+    fn all_open(&self) -> Vec<(RecordId, Arc<Joined>)> {
+        self.all_joined().into_iter().filter(|(_, joined)| !joined.is_paused()).collect()
     }
 
     fn all_joined(&self) -> Vec<(RecordId, Arc<Joined>)> {
@@ -247,7 +297,8 @@ impl Member {
             if self.joined(&id).is_none() {
                 let replica = block_in_place(|| Replica::open(&self.home, &id, self.me))?;
                 tracing::info!(community = %id, records = replica.community.len(), "opened");
-                let joined = Joined { replica: Mutex::new(replica), links: Mutex::default() };
+                let joined =
+                    Joined { replica: Mutex::new(replica), links: Mutex::default(), syncing: Mutex::default() };
                 lock(&self.joined).insert(id, Arc::new(joined));
                 self.network.join(topic(&id)).await;
                 self.network.advertise(members_key(&id)).await;
@@ -257,12 +308,19 @@ impl Member {
             let (lines, unfiltered) = joined.with(|replica| -> Result<_> {
                 let now = Time::now();
                 let added = replica.refresh(now)?;
-                let lines = added.iter().filter(|r| replica.passes_on(r, now)).map(|r| r.line.clone());
+                let sharing = !replica.settings.paused;
+                let lines = added.iter().filter(|r| sharing && replica.passes_on(r, now)).map(|r| r.line.clone());
                 Ok((lines.collect::<Vec<_>>(), replica.is_unfiltered()))
             })?;
+            let records = lines.len();
+            let mut all_sent = true;
             for line in lines {
                 let sent = self.network.publish(topic(&id), line.into_bytes()).await;
                 tracing::info!(community = %id, sent, "new record from this computer");
+                all_sent &= sent;
+            }
+            if records > 0 {
+                self.log.note(What::Written { community: id, records, sent: all_sent }, Time::now());
             }
             if advertised.insert(id, unfiltered) != Some(unfiltered) {
                 let key = unfiltered_key(&id);
@@ -277,7 +335,7 @@ impl Member {
             // Spread out, so that members do not all sync at the same moment.
             let wait = self.timing.sync_every.mul_f64(rand::random_range(0.75..1.25));
             tokio::time::sleep(wait).await;
-            for (id, joined) in self.all_joined() {
+            for (id, joined) in self.all_open() {
                 for peer in self.partners(&id, &joined).await {
                     if let Err(error) = self.sync(&id, peer).await {
                         tracing::debug!(%peer, %error, "sync failed");
@@ -327,7 +385,8 @@ impl Member {
                 self.admit(from, COMPARE_UNITS).await?;
                 // Let both sides finish introducing themselves.
                 tokio::time::sleep(Duration::from_millis(500)).await;
-                for (id, _) in self.all_joined() {
+                self.log.note(What::Connected, Time::now());
+                for (id, _) in self.all_open() {
                     // Fails when the peer is not a member of this community.
                     if let Err(error) = self.sync(&id, peer).await {
                         tracing::debug!(%peer, %error, "no first sync");
@@ -356,7 +415,7 @@ impl Member {
 
     /// A record that arrived live.
     fn message(&self, name: &str, bytes: &[u8]) -> Verdict {
-        let Some((_, joined)) = self.all_joined().into_iter().find(|(id, _)| topic(id) == name) else {
+        let Some((community, joined)) = self.all_open().into_iter().find(|(id, _)| topic(id) == name) else {
             return Verdict::Ignore;
         };
         let Ok(line) = std::str::from_utf8(bytes) else { return Verdict::Reject };
@@ -366,6 +425,7 @@ impl Member {
                 Ok(received) if !received.bad.is_empty() => Verdict::Reject,
                 Ok(received) if received.added.iter().any(|r| r.line == line && replica.passes_on(r, now)) => {
                     tracing::info!("new record, passed on");
+                    self.log.note(What::Arrived { community, records: received.added.len() }, now);
                     Verdict::Accept
                 }
                 Ok(_) => Verdict::Ignore,
@@ -379,13 +439,13 @@ impl Member {
 
     fn answer_card(&self, bytes: &[u8]) -> Result<Vec<u8>> {
         let request: CardRequest = serde_json::from_slice(bytes)?;
-        let joined = self.joined(&request.community).context("not a member")?;
+        let joined = self.open(&request.community)?;
         Ok(serde_json::to_vec(&joined.with(|r| r.card(Time::now())))?)
     }
 
     fn answer_sync(&self, bytes: &[u8]) -> Result<Vec<u8>> {
         let request: SyncRequest = serde_json::from_slice(bytes)?;
-        let joined = self.joined(&request.community).context("not a member")?;
+        let joined = self.open(&request.community)?;
         let question = hex::decode(request.message)?;
         joined.with(|r| answer(&r.offered(request.only_lists, Time::now()), &question))
     }
@@ -394,11 +454,11 @@ impl Member {
         match serde_json::from_slice(bytes)? {
             FetchRequest::Records { community, ids } => {
                 ensure!(ids.len() <= MAX_IDS, "too many records in one request");
-                let joined = self.joined(&community).context("not a member")?;
+                let joined = self.open(&community)?;
                 Ok(joined.with(|r| r.lines(&ids, CHUNK, Time::now())).join("\n").into_bytes())
             }
             FetchRequest::Manifests { community } => {
-                let joined = self.joined(&community).context("not a member")?;
+                let joined = self.open(&community)?;
                 let mut size = 0;
                 let manifests = joined.with(|r| r.manifests())?.into_iter().map(|(_, line)| line);
                 let lines: Vec<_> = manifests
@@ -410,7 +470,7 @@ impl Member {
                 Ok(lines.join("\n").into_bytes())
             }
             FetchRequest::Segment { community, sha256, offset } => {
-                let joined = self.joined(&community).context("not a member")?;
+                let joined = self.open(&community)?;
                 let path = joined.with(|r| -> Result<_> {
                     let name = r.shareable().into_iter().find(|n| n.ends_with(&format!("_{sha256}.jsonl")));
                     Ok(r.folder().segment_path(name.context("no such segment here")?))
@@ -429,7 +489,24 @@ impl Member {
     /// Fetches everything this peer lacks from one member. Block lists come
     /// first, so that unwanted posts are never fetched.
     pub async fn sync(&self, community: &RecordId, peer: Peer) -> Result<usize> {
-        let joined = self.joined(community).context("not a member")?;
+        let joined = self.open(community)?;
+        let result = self.fetch_missing(community, peer, &joined).await;
+        let now = Time::now();
+        {
+            let mut syncing = lock(&joined.syncing);
+            syncing.progress = None;
+            if result.is_ok() {
+                syncing.last = Some(now);
+            }
+        }
+        if let Ok(records @ 1..) = result {
+            tracing::info!(%peer, added = records, "synced");
+            self.log.note(What::Synced { community: *community, records }, now);
+        }
+        result
+    }
+
+    async fn fetch_missing(&self, community: &RecordId, peer: Peer, joined: &Joined) -> Result<usize> {
         let mut added = 0;
         for only_lists in [true, false] {
             let (mut asker, first) = joined.with(|r| Asker::start(&r.offered(only_lists, Time::now())))?;
@@ -446,7 +523,9 @@ impl Member {
                 }
             }
             let mut missing = joined.with(|r| r.wanted(asker.missing));
+            let wanted = missing.len();
             while !missing.is_empty() {
+                lock(&joined.syncing).progress = Some((wanted - missing.len(), wanted));
                 let ids: Vec<_> = missing.iter().take(MAX_IDS).copied().collect();
                 let request = FetchRequest::Records { community: *community, ids: ids.clone() };
                 let bytes = self.network.request(peer, Protocol::Fetch, serde_json::to_vec(&request)?).await?;
@@ -469,9 +548,6 @@ impl Member {
             }
         }
         joined.with(|r| r.mark_online(Time::now()))?;
-        if added > 0 {
-            tracing::info!(%peer, added, "synced");
-        }
         Ok(added)
     }
 
@@ -526,12 +602,27 @@ impl Member {
     }
 
     /// Follows references from community to community. Joins none of them.
-    pub async fn discover(self: &Arc<Self>, start: RecordId, hints: Vec<Address>, limits: Limits) -> Graph {
-        discover(start, limits, 8, |id, link_hints| {
+    pub async fn discover(self: &Arc<Self>, starts: Vec<RecordId>, hints: Vec<Address>, limits: Limits) -> Graph {
+        discover(starts, limits, 8, |id, link_hints| {
             let member = self.clone();
             let mut addresses: Vec<Address> = link_hints.iter().filter_map(|h| h.parse().ok()).collect();
             addresses.extend(hints.clone());
             async move { member.card(&id, &addresses).await }
+        })
+        .await
+    }
+
+    /// The links in the communities on this computer. Asks nobody, so linked
+    /// communities that are not here count as unreachable.
+    pub async fn own_links(&self) -> Graph {
+        let joined = self.all_joined();
+        let limits = Limits { max_depth: 1, max_communities: usize::MAX, ..Default::default() };
+        discover(joined.iter().map(|(id, _)| *id), limits, 1, |id, _| {
+            let card = self.joined(&id).and_then(|j| j.with(|r| r.card(Time::now())).check(&id).ok());
+            std::future::ready(match card {
+                Some((genesis, references)) => Fetched::Card(Card { genesis, references }),
+                None => Fetched::Unreachable,
+            })
         })
         .await
     }
@@ -577,7 +668,7 @@ impl Member {
     async fn share_segments(&self, shared: &mut HashMap<(RecordId, String), String>) -> Result<()> {
         let Some(torrents) = &self.torrents else { return Ok(()) };
         let mut wanted = HashSet::new();
-        for (id, joined) in self.all_joined() {
+        for (id, joined) in self.all_open() {
             wanted
                 .extend(joined.with(|r| r.shareable().into_iter().map(|name| (id, name.clone())).collect::<Vec<_>>()));
         }
@@ -585,6 +676,7 @@ impl Member {
             if !shared.contains_key(file) {
                 let infohash = torrents.share(&self.home.folder(&file.0).segment_path(&file.1)).await?;
                 tracing::info!(%infohash, "sharing a history file");
+                self.log.note(What::Sharing { community: file.0 }, Time::now());
                 shared.insert(file.clone(), infohash);
             }
         }

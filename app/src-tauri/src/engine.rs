@@ -2,25 +2,33 @@
 //! engine is doing. Nothing goes online until there is an account and its owner
 //! has read that others can see their IP address.
 
-use crate::keys::{self, Store};
+use crate::{
+    keys::{self, Store},
+    map::Map,
+};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
     fs::{self, File, TryLockError},
-    net::{Ipv4Addr, UdpSocket},
+    net::{IpAddr, Ipv4Addr, UdpSocket},
     path::PathBuf,
     sync::{
         Arc, Mutex, MutexGuard, OnceLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
 use tokio::{sync::Notify, time::timeout};
-use torboard_core::{Account, AccountId, RecordId, Time, record::Genesis};
+use torboard_core::{
+    Account, AccountId, Body, RecordId, Time,
+    discover::Limits,
+    record::{Genesis, Reference},
+};
 use torboard_engine::{
     CommunityLink, Connect, Member, Replica, Role, Session,
-    member::{Summary, Timing},
+    activity::Event,
+    member::{Copy, Summary, Timing},
     reading::{MainTopic, Posts, Query, Whole},
     session::my_id,
 };
@@ -35,6 +43,8 @@ const MISTAKES_WITHIN: Duration = Duration::from_millis(500);
 /// As long as nicknames in records may be.
 const MAX_NICKNAME: usize = 40;
 const INVITE_ADDRESSES: usize = 4;
+/// How far the map can reach.
+const MAX_STEPS: u32 = 3;
 /// Members to try again the next time, for when nobody else can introduce them.
 const REMEMBERED: usize = 20;
 const REMEMBER_EVERY: Duration = Duration::from_secs(60);
@@ -95,6 +105,34 @@ pub struct Founding {
     pub problem: Option<String>,
 }
 
+/// Something being written. The computer has to solve a puzzle first.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Writing {
+    pub id: u64,
+    pub community: RecordId,
+    /// Such as "the link to Linux".
+    pub what: String,
+    /// The first record in a community costs minutes instead of seconds.
+    pub first: bool,
+    pub problem: Option<String>,
+}
+
+/// Another member's computer.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Contact {
+    /// Unknown when another member passes the traffic on.
+    pub ip: Option<IpAddr>,
+    /// The start of its network identity, which is not its owner's account.
+    pub peer: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Activity {
+    pub copies: Vec<Copy>,
+    pub contacts: Vec<Contact>,
+    pub events: Vec<Event>,
+}
+
 /// All that the window shows.
 #[derive(Debug, Clone, Serialize)]
 pub struct View {
@@ -106,6 +144,7 @@ pub struct View {
     pub connected: usize,
     pub communities: Vec<Summary>,
     pub founding: Option<Founding>,
+    pub writing: Vec<Writing>,
 }
 
 #[derive(Debug, Serialize)]
@@ -135,6 +174,9 @@ pub struct Engine {
     member: OnceLock<Arc<Member>>,
     problem: OnceLock<String>,
     founding: Mutex<Option<(Founding, Arc<AtomicBool>)>>,
+    writing: Mutex<Vec<Writing>>,
+    /// Held by whoever is solving a puzzle, so that records follow each other.
+    pen: tokio::sync::Mutex<()>,
     seen: OnceLock<()>,
 }
 
@@ -194,6 +236,8 @@ impl Engine {
             member: OnceLock::new(),
             problem: OnceLock::new(),
             founding: Mutex::default(),
+            writing: Mutex::default(),
+            pen: Default::default(),
             seen: OnceLock::new(),
         }
     }
@@ -330,6 +374,7 @@ impl Engine {
             connected,
             communities: member.map(|m| m.communities()).unwrap_or_default(),
             founding: lock(&self.founding).as_ref().map(|(founding, _)| founding.clone()),
+            writing: lock(&self.writing).clone(),
         }
     }
 
@@ -512,6 +557,84 @@ impl Engine {
         self.member()?.read(&community, |r| r.whole(&post))?.context("This post is not on this computer.")
     }
 
+    /// Communities up to `steps` links away. With 0, only what is known here.
+    pub async fn explore(&self, steps: u32) -> Result<Map> {
+        let member = self.member()?;
+        let joined: Vec<_> = member.communities().into_iter().map(|c| c.id).collect();
+        let graph = if steps == 0 {
+            member.own_links().await
+        } else {
+            let limits = Limits { max_depth: steps.min(MAX_STEPS), ..Default::default() };
+            member.discover(joined.clone(), vec![], limits).await
+        };
+        Ok(Map::new(&graph, &joined.into_iter().collect()))
+    }
+
+    /// Writes a public link from one joined community to another.
+    pub fn link(self: &Arc<Self>, from: RecordId, to: RecordId) -> Result<()> {
+        ensure!(from != to, "A community cannot link to itself.");
+        let communities = self.member()?.communities();
+        let find = |id| communities.iter().find(|c| c.id == id).context("You are not in that community.");
+        find(from)?;
+        let label = find(to)?.name.clone();
+        // No addresses, because this record is public and stays for good.
+        let link = Reference { community: to, label: label.clone(), note: String::new(), hints: vec![], active: true };
+        self.write(from, format!("the link to {label}"), Body::Reference(link))
+    }
+
+    /// Signs and stores a record in the background, one at a time. The running
+    /// member notices it and sends it out.
+    fn write(self: &Arc<Self>, community: RecordId, what: String, body: Body) -> Result<()> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let me = lock(&self.saved).account.context("There is no account yet.")?;
+        let first = self.member()?.read(&community, |r| r.community.by_author(&me).next().is_none())?;
+        lock(&self.writing).push(Writing { id, community, what, first, problem: None });
+        let engine = self.clone();
+        tokio::spawn(async move {
+            let _turn = engine.pen.lock().await;
+            let writer = engine.clone();
+            let work = tokio::task::spawn_blocking(move || {
+                let account = writer.account()?;
+                Replica::open(writer.home()?, &community, Some(me))?.write(&account, body, Time::now())
+            });
+            let result = work.await.map_err(anyhow::Error::from).flatten();
+            let mut writing = lock(&engine.writing);
+            match result {
+                Ok(_) => writing.retain(|w| w.id != id),
+                Err(error) => {
+                    if let Some(failed) = writing.iter_mut().find(|w| w.id == id) {
+                        failed.problem = Some(format!("{error:#}"));
+                    }
+                }
+            }
+        });
+        Ok(())
+    }
+
+    /// Puts away the message that something could not be written.
+    pub fn dismiss_writing(&self, id: u64) {
+        lock(&self.writing).retain(|w| w.id != id || w.problem.is_none());
+    }
+
+    pub async fn activity(&self) -> Result<Activity> {
+        let member = self.member()?;
+        let mut contacts: Vec<Contact> = Vec::new();
+        let mut connections = member.network().connections().await;
+        // Several connections to one computer count once, a direct one first.
+        connections.sort_by_key(|c| (c.peer, c.relayed));
+        connections.dedup_by_key(|c| c.peer);
+        for connection in connections {
+            let peer = connection.peer.to_string();
+            contacts.push(Contact { ip: connection.ip, peer: peer[peer.len().saturating_sub(8)..].into() });
+        }
+        Ok(Activity { copies: member.copies(), contacts, events: member.events() })
+    }
+
+    pub fn pause(&self, community: RecordId, paused: bool) -> Result<()> {
+        self.member()?.pause(&community, paused)
+    }
+
     pub async fn stop(&self) {
         self.cancel_founding();
         if let Some(torrents) = self.member.get().and_then(|m| m.torrents()) {
@@ -523,7 +646,9 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::map::Known;
     use std::{collections::HashMap, path::Path};
+    use torboard_engine::activity::What;
 
     #[derive(Default)]
     struct Memory(Mutex<HashMap<AccountId, String>>);
@@ -660,6 +785,47 @@ mod tests {
         assert_eq!(mara.join(&CommunityLink { community: id, peers }.to_string()).await.unwrap(), id);
         assert_eq!(mara.view().await.communities[0].name, "Linux");
         assert!(kevin.invite(id).await.unwrap().starts_with(&format!("torboard:{id}")));
+        kevin.stop().await;
+        mara.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_map_shows_what_other_members_link_to() {
+        let (first, second) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (kevin, mara) = tokio::join!(online(first.path(), "kevin"), online(second.path(), "mara"));
+        for (n, name) in ["Linux", "Games"].into_iter().enumerate() {
+            kevin.found_with(name, "", 0).await.unwrap();
+            until(&kevin, |v| v.communities.len() == n + 1 && v.founding.is_none()).await;
+        }
+        let ids: HashMap<_, _> = kevin.view().await.communities.into_iter().map(|c| (c.name, c.id)).collect();
+        let (linux, games) = (ids["Linux"], ids["Games"]);
+        assert!(kevin.link(linux, linux).is_err());
+        kevin.link(linux, games).unwrap();
+        kevin.link(games, linux).unwrap();
+        assert_eq!(kevin.view().await.writing.len(), 2);
+        until(&kevin, |v| v.writing.is_empty() && v.communities.iter().all(|c| c.records == 2)).await;
+        let map = kevin.explore(0).await.unwrap();
+        assert_eq!((map.links.len(), map.loops.len(), map.more), (2, 1, false));
+
+        let peers = kevin.member().unwrap().network().addresses().await;
+        let peers = peers.into_iter().filter(|a| a.to_string().starts_with("/ip4/127.")).collect();
+        mara.join(&CommunityLink { community: linux, peers }.to_string()).await.unwrap();
+        let known = |map: &Map| map.places.iter().find(|p| p.id == games).map(|p| (p.name.clone(), p.known));
+        assert_eq!(known(&mara.explore(0).await.unwrap()), Some(("Games".into(), Known::Unreachable)));
+        let map = mara.explore(1).await.unwrap();
+        assert_eq!(known(&map), Some(("Games".into(), Known::Found)));
+
+        let activity = mara.activity().await.unwrap();
+        assert_eq!((activity.copies.len(), activity.contacts.len()), (1, 1));
+        assert!(activity.copies[0].bytes > 0 && activity.copies[0].syncing.last.is_some());
+        assert!(activity.events.iter().any(|e| matches!(e.what, What::Synced { records: 1, .. })));
+
+        kevin.pause(games, true).unwrap();
+        assert!(kevin.view().await.communities.iter().any(|c| c.paused));
+        let link = map.places.iter().find(|p| p.id == games).unwrap().link.clone();
+        assert!(mara.join(&link).await.is_err(), "a paused community is not shared");
+        kevin.pause(games, false).unwrap();
+        mara.join(&link).await.unwrap();
         kevin.stop().await;
         mara.stop().await;
     }

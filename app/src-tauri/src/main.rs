@@ -3,8 +3,10 @@
 
 mod engine;
 mod keys;
+mod map;
 
-use engine::{Engine, Problem, View};
+use engine::{Activity, Engine, Problem, View};
+use map::Map;
 use std::{path::PathBuf, sync::Arc};
 use tauri::{Manager, RunEvent, State};
 use torboard_core::RecordId;
@@ -92,6 +94,32 @@ async fn whole(app: App<'_>, community: RecordId, post: RecordId) -> Result<Whol
     wait(app, move |e| Ok(e.whole(community, post)?)).await
 }
 
+#[tauri::command]
+async fn explore(app: App<'_>, steps: u32) -> Result<Map, Problem> {
+    Ok(app.explore(steps).await?)
+}
+
+#[tauri::command]
+async fn link_communities(app: App<'_>, from: RecordId, to: RecordId) -> Result<(), Problem> {
+    Ok(app.link(from, to)?)
+}
+
+#[tauri::command]
+async fn dismiss_writing(app: App<'_>, id: u64) -> Result<(), ()> {
+    app.dismiss_writing(id);
+    Ok(())
+}
+
+#[tauri::command]
+async fn activity(app: App<'_>) -> Result<Activity, Problem> {
+    Ok(app.activity().await?)
+}
+
+#[tauri::command]
+async fn pause(app: App<'_>, community: RecordId, paused: bool) -> Result<(), Problem> {
+    wait(app, move |e| Ok(e.pause(community, paused)?)).await
+}
+
 /// The usual Mac menu, except that ⌘W is left to the window's own tabs.
 #[cfg(target_os = "macos")]
 fn menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
@@ -134,7 +162,12 @@ fn main() {
             invite,
             main_topics,
             posts,
-            whole
+            whole,
+            explore,
+            link_communities,
+            dismiss_writing,
+            activity,
+            pause
         ])
         .setup(|app| {
             // The same variable as the command-line tool, so both can share a folder.

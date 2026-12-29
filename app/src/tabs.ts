@@ -1,7 +1,8 @@
 import { computed, ref } from "vue";
 
-/** What a tab shows: Home, a community, one of its main topics, or one post. */
+/** What a tab shows: Home, another page, a community, one of its main topics, or one post. */
 export interface Place {
+  page?: "map" | "activity";
   community?: string;
   mainTopic?: string;
   post?: { id: string; title: string };
@@ -23,7 +24,7 @@ const REMEMBERED = 25;
 const PAST = 100;
 
 const same = (a: Place, b: Place) =>
-  a.community === b.community && a.mainTopic === b.mainTopic && a.post?.id === b.post?.id;
+  a.page === b.page && a.community === b.community && a.mainTopic === b.mainTopic && a.post?.id === b.post?.id;
 
 export function useTabs() {
   let next = 0;
@@ -68,7 +69,7 @@ export function useTabs() {
   function close(index = at.value) {
     const [tab] = tabs.value.splice(index, 1);
     if (!tab) return;
-    if (tab.here.community || tabs.value.length) closed.push({ tab, at: index });
+    if (tab.here.community || tab.here.page || tabs.value.length) closed.push({ tab, at: index });
     if (closed.length > REMEMBERED) closed.shift();
     if (!tabs.value.length) tabs.value.push(make());
     if (index < at.value || at.value === tabs.value.length) at.value--;

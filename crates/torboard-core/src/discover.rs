@@ -45,6 +45,8 @@ pub enum Status {
 pub struct Node {
     pub depth: u32,
     pub status: Status,
+    /// The reference that led here. A start has none.
+    pub link: Option<Link>,
 }
 
 #[derive(Debug, Default)]
@@ -61,48 +63,57 @@ pub enum Fetched {
     Invalid,
 }
 
+/// Starts from one or more communities.
+///
 /// `fetch` gets a community's ID and the address hints from the reference that
 /// led there. One level is fetched at a time with `at_once` requests in
 /// flight, and results are used in queue order, so a slow peer cannot change
 /// the outcome.
-pub async fn discover<F, Fut>(start: RecordId, limits: Limits, at_once: usize, mut fetch: F) -> Graph
+pub async fn discover<F, Fut>(
+    starts: impl IntoIterator<Item = RecordId>,
+    limits: Limits,
+    at_once: usize,
+    mut fetch: F,
+) -> Graph
 where
     F: FnMut(RecordId, Vec<String>) -> Fut,
     Fut: Future<Output = Fetched>,
 {
     let mut graph = Graph::default();
-    let mut seen = HashSet::from([start]);
-    let mut queue = VecDeque::from([(start, 0, Vec::new())]);
+    let mut seen = HashSet::new();
+    let mut queue: VecDeque<_> =
+        starts.into_iter().filter(|id| seen.insert(*id)).map(|id| (id, 0, None::<Link>)).collect();
     while let Some((_, depth, _)) = queue.front() {
         let depth = *depth;
         let mut batch = Vec::new();
         while batch.len() < at_once.max(1)
-            && let Some((id, _, hints)) = queue.pop_front_if(|(_, d, _)| *d == depth)
+            && let Some((id, _, link)) = queue.pop_front_if(|(_, d, _)| *d == depth)
         {
-            batch.push((id, fetch(id, hints)));
+            let hints = link.as_ref().map(|l| l.hints.clone()).unwrap_or_default();
+            batch.push(((id, link), fetch(id, hints)));
         }
-        let (ids, fetches): (Vec<_>, Vec<_>) = batch.into_iter().unzip();
-        for (id, fetched) in ids.into_iter().zip(join_all(fetches).await) {
+        let (visited, fetches): (Vec<_>, Vec<_>) = batch.into_iter().unzip();
+        for ((id, link), fetched) in visited.into_iter().zip(join_all(fetches).await) {
             let status = match fetched {
                 Fetched::Unreachable => Status::Unreachable,
                 Fetched::Invalid => Status::Invalid,
                 Fetched::Card(card) => {
-                    for link in card.references.into_iter().take(limits.max_references) {
-                        graph.edges.insert((id, link.community));
-                        if seen.contains(&link.community) {
+                    for next in card.references.into_iter().take(limits.max_references) {
+                        graph.edges.insert((id, next.community));
+                        if seen.contains(&next.community) {
                             continue; // a loop, or already queued
                         }
                         if depth + 1 > limits.max_depth || seen.len() >= limits.max_communities {
                             graph.truncated = true;
                             continue;
                         }
-                        seen.insert(link.community);
-                        queue.push_back((link.community, depth + 1, link.hints));
+                        seen.insert(next.community);
+                        queue.push_back((next.community, depth + 1, Some(next)));
                     }
                     Status::Found(card.genesis)
                 }
             };
-            graph.nodes.insert(id, Node { depth, status });
+            graph.nodes.insert(id, Node { depth, status, link });
         }
     }
     graph

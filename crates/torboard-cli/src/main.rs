@@ -290,7 +290,7 @@ async fn main() -> Result<()> {
             let session = Session::start(&home, my_id(&home)?, &connect.options(), Role::Visitor).await?;
             let limits = Limits { max_depth: depth, ..Default::default() };
             let hints = start.peers.iter().chain(&connect.peer).cloned().collect();
-            let graph = session.member.discover(start.community, hints, limits).await;
+            let graph = session.member.discover(vec![start.community], hints, limits).await;
             print!("{}", show::graph(&graph));
             Ok(())
         }

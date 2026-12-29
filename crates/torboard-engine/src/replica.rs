@@ -33,6 +33,8 @@ pub struct Settings {
     pub followed: BTreeSet<AccountId>,
     /// Publishers of the block lists the owner follows.
     pub lists: BTreeSet<AccountId>,
+    /// Neither fetch nor share anything for now.
+    pub paused: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

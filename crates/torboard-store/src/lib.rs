@@ -120,6 +120,13 @@ impl Folder {
         Ok((lines, from + whole as u64))
     }
 
+    /// Bytes on disk, history files included.
+    pub fn size(&self) -> u64 {
+        let files = [self.0.clone(), self.0.join("segments")].into_iter().filter_map(|d| fs::read_dir(d).ok());
+        let sizes = files.flatten().filter_map(|entry| entry.ok()?.metadata().ok());
+        sizes.filter(|m| m.is_file()).map(|m| m.len()).sum()
+    }
+
     pub fn has(&self, name: &str) -> bool {
         self.0.join(name).exists()
     }

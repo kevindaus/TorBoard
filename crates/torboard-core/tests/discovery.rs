@@ -34,7 +34,7 @@ fn card(links: &[u32]) -> Card {
 /// Runs a discovery and checks that nothing is fetched twice.
 fn run(map: &HashMap<u32, Vec<u32>>, limits: Limits) -> (Graph, usize) {
     let mut fetched = Vec::new();
-    let task = discover(id(0), limits, 8, |at, _| {
+    let task = discover([id(0)], limits, 8, |at, _| {
         assert!(!fetched.contains(&at), "fetched twice");
         fetched.push(at);
         let n = u32::from_be_bytes(at.0[..4].try_into().unwrap());

@@ -2,7 +2,7 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import { afterEach, expect, test } from "vitest";
 import App from "./App.vue";
-import type { Card, Community, Entry, View } from "./engine";
+import type { Activity, Card, CommunityMap, Community, Entry, View } from "./engine";
 
 const running: View = {
   state: "running",
@@ -12,6 +12,7 @@ const running: View = {
   connected: 1,
   communities: [],
   founding: null,
+  writing: [],
 };
 const linux: Community = {
   id: "ab".repeat(32),
@@ -20,6 +21,7 @@ const linux: Community = {
   topics: 1,
   replies: 3,
   records: 9,
+  paused: false,
 };
 
 let app: VueWrapper | undefined;
@@ -166,6 +168,66 @@ test("lists new posts as they arrive, and more when asked", async () => {
   await flushPromises();
   await press("Show more");
   expect(limits).toEqual([50, 50, 100]);
+});
+
+const games: Community = { ...linux, id: "cd".repeat(32), name: "Games" };
+
+test("explores the map, links communities and joins one", async () => {
+  const far = "ef".repeat(32);
+  const place = (id: string, name: string, known: "joined" | "found") => ({
+    ...{ id, name, description: "", steps: 0, known, link: `torboard:${id}` },
+  });
+  const asked: unknown[] = [];
+  const map = (more: boolean): CommunityMap => ({
+    places: [place(linux.id, "Linux", "joined"), place(games.id, "Games", "joined"), place(far, "Chess", "found")],
+    links: [[linux.id, far]],
+    loops: [],
+    more,
+  });
+  const app = await show({ communities: [linux, games] }, (view) => ({
+    explore: ({ steps }) => (asked.push(steps), map(steps < 2)),
+    link_communities: ({ from, to }) =>
+      void (
+        asked.push([from, to]),
+        (view.writing = [{ id: 1, community: from, what: "the link to Games", first: true, problem: null }])
+      ),
+    join_community: ({ link }) => (asked.push(link), (view.communities = [linux, games, { ...linux, id: far }]), far),
+  }));
+  await app.get("[aria-label='Explore communities']").trigger("click");
+  await flushPromises();
+  expect(app.findAll(".spot")).toHaveLength(3);
+  expect(app.findAll(".link-line")).toHaveLength(1);
+  await press("Look further");
+  expect(app.text()).toContain("Nothing further");
+  await app.get("#target").setValue(games.id);
+  await app.get(".details form").trigger("submit");
+  await flushPromises();
+  expect(app.get(".map [role=status]").text()).toContain("Adding the link to Games to Linux…");
+  await app.findAll(".spot")[2]!.trigger("click");
+  await press("Join");
+  expect(asked.slice(0, 5)).toEqual([0, 1, 2, [linux.id, games.id], `torboard:${far}`]);
+  expect(app.find(".map").exists()).toBe(false);
+});
+
+test("shows activity, and pauses a community", async () => {
+  const activity: Activity = {
+    copies: [{ id: linux.id, bytes: 1_250_000, shared_files: 0, syncing: { progress: [5, 20], last: null } }],
+    contacts: [{ ip: "203.0.113.9", peer: "abcd1234" }],
+    events: [{ time, kind: "written", community: linux.id, records: 1, sent: false }],
+  };
+  const app = await show({ communities: [linux] }, (view) => ({
+    activity: () => activity,
+    pause: ({ paused }) => void (view.communities = [{ ...linux, paused }]),
+  }));
+  await app.get(".net").trigger("click");
+  await flushPromises();
+  const text = () => app.get("main").text();
+  expect(text()).toContain("Downloading 5 of 20 records 9 records, 1.3 MB");
+  expect(text()).toContain("203.0.113.9");
+  expect(text()).toContain("It goes out once members connect.");
+  await press("Pause");
+  expect(text()).toContain("Paused. Not downloading or sharing.");
+  expect(app.get("main .button").text()).toBe("Resume");
 });
 
 const words = "one two three four five six seven eight nine ten eleven twelve".split(" ");
