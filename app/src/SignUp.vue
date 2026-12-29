@@ -64,7 +64,7 @@ const online = () =>
           </template>
         </template>
         <button class="button go" :disabled="busy || !nickname.trim() || (restoring && !words.trim())">
-          {{ restoring ? "Restore account" : "Create account" }}
+          {{ busy ? "Waiting for your password store…" : restoring ? "Restore account" : "Create account" }}
         </button>
         <button type="button" class="button plain" :disabled="busy" @click="change(!restoring)">
           {{ restoring ? "Create a new account instead" : "I already have an account" }}
