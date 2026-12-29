@@ -2,9 +2,10 @@
 import { nextTick, reactive, watch } from "vue";
 import AuthorLine from "./AuthorLine.vue";
 import Avatar from "./Avatar.vue";
-import { getWhole, type Community, type Entry } from "./engine";
+import { getWhole, print, type Community, type Entry } from "./engine";
 import { useLatest } from "./latest";
 import type { Place } from "./tabs";
+import { useTask } from "./task";
 import { count } from "./text";
 
 const { community, post } = defineProps<{ community: Community; post: string }>();
@@ -15,6 +16,9 @@ const { data, problem } = useLatest(() => {
   return getWhole(community.id, post);
 });
 watch(data, () => nextTick(() => emit("ready")), { once: true });
+
+const { busy, problem: noPrint, run } = useTask();
+const today = () => new Date().toLocaleDateString();
 
 /** What the reader opened: hidden messages, and texts from before an edit. */
 const revealed = reactive(new Set<string>());
@@ -37,8 +41,14 @@ const why = (entry: Entry) => entry.hidden ?? (entry.withdrawn ? "Taken back by 
           {{ data.main_topic }}
         </button>
         <span class="muted">{{ count(data.entries.length - 1, "reply", "replies") }}</span>
+        <button class="button print" :disabled="busy" title="Print or save as PDF" @click="run(print)">Print</button>
       </div>
+      <p v-if="noPrint" role="alert">{{ noPrint.message }}</p>
       <h1>{{ data.title }}</h1>
+      <p class="paper">
+        {{ community.name }}<template v-if="data.main_topic">, {{ data.main_topic }}</template
+        >. {{ count(data.entries.length - 1, "reply", "replies") }}. Printed from TorBoard on {{ today() }}.
+      </p>
       <template v-for="entry in data.entries" :key="entry.id">
         <p v-if="why(entry)" class="collapsed muted">
           {{ why(entry) }}
@@ -54,6 +64,7 @@ const why = (entry: Entry) => entry.hidden ?? (entry.withdrawn ? "Taken back by 
               <button v-if="entry.original !== null" class="link" @click="toggle(originals, entry.id)">
                 {{ originals.has(entry.id) ? "Hide the original" : "Edited" }}
               </button>
+              <span v-if="entry.original !== null" class="paper">Edited</span>
             </div>
             <p v-if="entry.quote" class="quote muted">
               <template v-if="entry.quote.nickname">

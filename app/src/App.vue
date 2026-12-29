@@ -5,7 +5,16 @@ import AddCommunity from "./AddCommunity.vue";
 import Avatar from "./Avatar.vue";
 import BackupWords from "./BackupWords.vue";
 import Dialog from "./Dialog.vue";
-import { asProblem, cancelCommunity, getView, lookForUpdate, type Release, type Sort, type View } from "./engine";
+import {
+  asProblem,
+  cancelCommunity,
+  getView,
+  lookForUpdate,
+  print,
+  type Release,
+  type Sort,
+  type View,
+} from "./engine";
 import Invite from "./Invite.vue";
 import MainTopics from "./MainTopics.vue";
 import MapPage from "./MapPage.vue";
@@ -43,7 +52,11 @@ const shortcut = (key: string) => (mac ? `⌘${key}` : `Ctrl+${key}`);
 
 function onKey(event: KeyboardEvent) {
   if (dialog.value || view.value.state === "signing_up") return;
-  if (press(event, mac)) event.preventDefault();
+  if (event.key.toLowerCase() === "p" && (mac ? event.metaKey : event.ctrlKey) && !event.shiftKey && !event.altKey) {
+    // Other pages have nothing worth printing.
+    if (here.value.post) print().catch(() => {});
+    event.preventDefault();
+  } else if (press(event, mac)) event.preventDefault();
 }
 
 const network = computed(() => {
@@ -57,6 +70,13 @@ const network = computed(() => {
 const PAGES = { map: "Explore communities", activity: "Activity", settings: "Settings" };
 const name = (place: Place) =>
   place.page ? PAGES[place.page] : (place.post?.title ?? place.mainTopic ?? find(place.community)?.name ?? "Home");
+
+// The name that a saved PDF gets.
+watch(
+  () => name(here.value),
+  (title) => (document.title = title),
+  { immediate: true },
+);
 
 // Going back to a list returns the reader to the same spot in it. The list has
 // to load first, and until then its position means nothing.

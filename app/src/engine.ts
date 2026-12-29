@@ -206,3 +206,6 @@ export const lookForUpdatesAutomatically = (on: boolean) => invoke("look_for_upd
 /** `asked` is false when nobody pressed anything. */
 export const lookForUpdate = (asked: boolean) => invoke<Release | null>("look_for_update", { asked });
 export const installUpdate = (version: string) => invoke("install_update", { version });
+
+/** Opens the print window of the operating system. */
+export const print = () => invoke("print");

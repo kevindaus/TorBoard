@@ -53,6 +53,7 @@ It stays offline until you have an account and agree to go online. The account's
 | Ctrl+Shift+T | Reopen the last closed tab |
 | Ctrl+Tab, Ctrl+Shift+Tab (Ctrl on a Mac too) | Next tab, previous tab |
 | Alt+←, Alt+→ (⌘[, ⌘] on a Mac) | Back, forward |
+| Ctrl+P | Print the thread, or save it as PDF |
 | Ctrl+1 to Ctrl+8, Ctrl+9 | That tab, the last tab |
 
 Pull requests build the app on Windows, macOS and Linux and check that it opens.

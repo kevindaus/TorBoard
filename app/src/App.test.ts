@@ -160,6 +160,26 @@ test("shows hidden, withdrawn and original texts only on request", async () => {
   for (const secret of ["Text b", "Text c", "<b>First try</b>"]) expect(text()).toContain(secret);
 });
 
+test("prints a thread, and nothing else", async () => {
+  let printed = 0;
+  const app = await show({ communities: [linux] }, () => ({
+    posts: () => ({ cards: [card("a")], total: 1, hidden: 0 }),
+    whole: () => ({ title: "Post a", main_topic: null, entries: [entry("a"), entry("b")] }),
+    print: () => void printed++,
+  }));
+  const ctrlP = () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "p", ctrlKey: true }));
+  ctrlP();
+  expect(printed).toBe(0);
+  await app.get("nav [aria-label=Linux]").trigger("click");
+  await flushPromises();
+  await app.get(".open").trigger("click");
+  await flushPromises();
+  ctrlP();
+  await app.get(".print").trigger("click");
+  expect(printed).toBe(2);
+  expect(document.title).toBe("Post a");
+});
+
 test("lists new posts as they arrive, and more when asked", async () => {
   let total = 1;
   const limits: number[] = [];

@@ -14,5 +14,8 @@ const full = computed(() => new Date(time).toLocaleString());
 </script>
 
 <template>
-  <time :datetime="time" :title="full">{{ ago(time, now) }}</time>
+  <time :datetime="time" :title="full"
+    ><span class="screen">{{ ago(time, now) }}</span
+    ><span class="paper">{{ full }}</span></time
+  >
 </template>

@@ -137,6 +137,12 @@ async fn keep_to(app: App<'_>, vpn: Option<String>) -> Result<(), Problem> {
     wait(app, move |e| Ok(e.keep_to(vpn)?)).await
 }
 
+/// `window.print()` does nothing in a Mac app.
+#[tauri::command]
+async fn print(window: tauri::WebviewWindow) -> Result<(), Problem> {
+    Ok(window.print().map_err(anyhow::Error::from)?)
+}
+
 /// The usual Mac menu, except that ⌘W is left to the window's own tabs.
 #[cfg(target_os = "macos")]
 fn menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
@@ -189,6 +195,7 @@ fn main() {
             rename,
             ways,
             keep_to,
+            print,
             updates::updates,
             updates::look_for_updates_automatically,
             updates::look_for_update,
