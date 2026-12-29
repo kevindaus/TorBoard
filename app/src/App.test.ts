@@ -227,17 +227,31 @@ test("writes a post and a reply, and keeps drafts", async () => {
   await flushPromises();
   expect(app.find(".pending").exists()).toBe(false);
   expect(app.findAll(".under").map((u) => u.text())).toEqual([
-    "Not on another computer yet",
-    "ReplyOn 2 other computers",
+    "EditTake backNot on another computer yet",
+    "ReplyEditTake backOn 2 other computers",
     "Reply",
   ]);
-  await app.findAll(".under button")[1]!.trigger("click");
+  await app.findAll(".under button").at(-1)!.trigger("click");
   await app.get(".reply textarea").setValue("Me too");
   await app.get(".reply").trigger("submit");
   await flushPromises();
   expect(written[1]).toEqual({ kind: "reply", post: "a", to: "c", text: "Me too" });
   expect(app.get(".pending").text()).toContain("Me too");
   expect(app.get<HTMLTextAreaElement>(".reply textarea").element.value).toBe("");
+
+  const button = (text: string) => app.findAll(".under button, dialog button").filter((b) => b.text() === text);
+  expect(button("Edit")).toHaveLength(2);
+  await button("Edit")[1]!.trigger("click");
+  await app.get("[aria-label='Edit your text']").setValue("Better");
+  await app.get(".message .reply").trigger("submit");
+  await flushPromises();
+  expect(written[2]).toEqual({ kind: "edit", post: "a", to: "b", text: "Better" });
+  expect(app.find(".message .reply").exists()).toBe(false);
+  await button("Take back")[0]!.trigger("click");
+  expect(written).toHaveLength(3);
+  await button("Take back").at(-1)!.trigger("click");
+  await flushPromises();
+  expect(written[3]).toEqual({ kind: "take_back", post: "a", to: "a" });
 });
 
 test("prints a thread, and nothing else", async () => {

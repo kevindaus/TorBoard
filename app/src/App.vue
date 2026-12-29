@@ -55,7 +55,7 @@ const pending = computed(() =>
   view.value.writing.filter(({ community, draft }) => {
     const { post, mainTopic } = here.value;
     if (community !== here.value.community || draft.kind === "link") return false;
-    if (draft.kind === "reply") return draft.post === post?.id;
+    if ("post" in draft) return draft.post === post?.id;
     return !post && (!mainTopic || draft.kind !== "post" || draft.main_topic === mainTopic);
   }),
 );

@@ -4,16 +4,40 @@
 use serde::{Deserialize, Serialize};
 use torboard_core::{
     Body, Record, RecordId, Time,
-    record::{MainTopic, Post, Reference, Topic},
+    record::{Edit, MainTopic, Post, Reference, Retract, Topic},
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Draft {
-    MainTopic { name: String, description: String },
-    Post { main_topic: Option<String>, title: String, text: String },
-    Reply { post: RecordId, to: RecordId, text: String },
-    Link { to: RecordId, label: String },
+    MainTopic {
+        name: String,
+        description: String,
+    },
+    Post {
+        main_topic: Option<String>,
+        title: String,
+        text: String,
+    },
+    Reply {
+        post: RecordId,
+        to: RecordId,
+        text: String,
+    },
+    /// `to` is `post` itself or one of its replies.
+    Edit {
+        post: RecordId,
+        to: RecordId,
+        text: String,
+    },
+    TakeBack {
+        post: RecordId,
+        to: RecordId,
+    },
+    Link {
+        to: RecordId,
+        label: String,
+    },
 }
 
 /// A draft that waits for its puzzle.
@@ -49,6 +73,8 @@ impl Draft {
             Self::Reply { post, to, text } => {
                 Body::Post(Post { nickname, topic: *post, reply_to: *to, text: tidy(text), files: vec![] })
             }
+            Self::Edit { to, text, .. } => Body::Edit(Edit { target: *to, text: tidy(text) }),
+            Self::TakeBack { to, .. } => Body::Retract(Retract { target: *to }),
             // No addresses, because this record is public and stays for good.
             Self::Link { to, label } => Body::Reference(Reference {
                 community: *to,

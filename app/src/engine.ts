@@ -107,6 +107,9 @@ export type Draft =
   | { kind: "post"; main_topic: string | null; title: string; text: string }
   /** `to` is the reply being answered, or the post itself. */
   | { kind: "reply"; post: string; to: string; text: string }
+  /** `to` is the post itself or one of its replies. */
+  | { kind: "edit"; post: string; to: string; text: string }
+  | { kind: "take_back"; post: string; to: string }
   | { kind: "link"; to: string; label: string };
 
 /** Something being signed. The computer has to solve a puzzle first. */

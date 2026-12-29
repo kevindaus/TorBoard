@@ -694,6 +694,10 @@ impl Engine {
         let account = me.account.context("There is no account yet.")?;
         ensure!(!me.nickname.is_empty(), "Choose a nickname in Settings first.");
         draft.body(&me.nickname).validate()?;
+        if let Draft::Edit { to, .. } | Draft::TakeBack { to, .. } = &draft {
+            let author = self.member()?.read(&community, |r| r.community.get(to).map(|r| r.author()))?;
+            ensure!(author == Some(account), "You can only change what you wrote yourself.");
+        }
         let first = self.member()?.read(&community, |r| r.community.by_author(&account).next().is_none())?;
         let id = {
             let mut writing = lock(&self.writing);
@@ -980,6 +984,18 @@ mod tests {
         until(&kevin, |v| v.communities[0].receipts == 2).await;
         let entries = kevin.whole(id, card.id).unwrap().entries;
         assert_eq!(entries.iter().map(|e| e.received).collect::<Vec<_>>(), [Some(1), None]);
+
+        let (post, to) = (card.id, entries[1].id);
+        let theirs = Draft::Edit { post, to, text: "Mine".into() };
+        assert!(kevin.write(id, theirs).is_err(), "somebody else wrote it");
+        mara.write(id, Draft::Edit { post, to, text: "Hello Kevin".into() }).unwrap();
+        kevin.write(id, Draft::TakeBack { post, to: post }).unwrap();
+        for engine in [&kevin, &mara] {
+            until(engine, |v| v.communities[0].records == 5).await;
+            let entries = engine.whole(id, post).unwrap().entries;
+            assert!(entries[0].withdrawn);
+            assert_eq!((entries[1].text.as_str(), entries[1].original.as_deref()), ("Hello Kevin", Some("Hi Kevin")));
+        }
         kevin.stop().await;
         mara.stop().await;
     }

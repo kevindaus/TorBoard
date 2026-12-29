@@ -11,6 +11,10 @@ const title = computed(() => {
   const { draft } = writing;
   return draft.kind === "post" ? draft.title : draft.kind === "main_topic" ? draft.name : undefined;
 });
+const doing = computed(() => {
+  const { kind } = writing.draft;
+  return kind === "edit" ? "Saving your edit…" : kind === "take_back" ? "Taking it back…" : "Posting…";
+});
 const text = computed(() => ("text" in writing.draft ? writing.draft.text : ""));
 const act = (what: (id: number) => Promise<unknown>) =>
   run(async () => {
@@ -24,7 +28,7 @@ const act = (what: (id: number) => Promise<unknown>) =>
     <strong v-if="title">{{ title }}</strong>
     <span v-if="text" class="excerpt">{{ text }}</span>
     <template v-if="writing.problem">
-      <span role="alert">This was not posted: {{ writing.problem }}</span>
+      <span role="alert">This did not work: {{ writing.problem }}</span>
       <div class="bar">
         <button class="button" :disabled="busy" @click="act(tryWritingAgain)">Try again</button>
         <button class="button plain" :disabled="busy" @click="act(dismissWriting)">Discard</button>
@@ -34,6 +38,6 @@ const act = (what: (id: number) => Promise<unknown>) =>
       Posting… Your first post in a community takes about 5 minutes, sometimes 15, to keep spammers out. Later ones take
       seconds. If you close TorBoard, it goes on next time.
     </span>
-    <span v-else class="muted">Posting…</span>
+    <span v-else class="muted">{{ doing }}</span>
   </div>
 </template>

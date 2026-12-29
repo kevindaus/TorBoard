@@ -2,7 +2,9 @@
 import { nextTick, reactive, ref, watch } from "vue";
 import AuthorLine from "./AuthorLine.vue";
 import Avatar from "./Avatar.vue";
-import { getWhole, print, type Community, type Entry, type Writing } from "./engine";
+import Dialog from "./Dialog.vue";
+import EditText from "./EditText.vue";
+import { getWhole, print, write, type Community, type Entry, type Writing } from "./engine";
 import { useLatest } from "./latest";
 import Reply from "./Reply.vue";
 import type { Place } from "./tabs";
@@ -14,6 +16,17 @@ const { community, post } = defineProps<{ community: Community; post: string; wr
 const emit = defineEmits<{ go: [place: Place]; ready: []; changed: [] }>();
 /** The reply that the reader is answering. */
 const to = ref<string>();
+
+const editing = ref<string>();
+/** What the reader is about to take back. */
+const leaving = ref<Entry>();
+const { busy: taking, problem: noTaking, run: take } = useTask();
+const takeBack = (to: string) =>
+  take(async () => {
+    await write(community.id, { kind: "take_back", post, to });
+    leaving.value = undefined;
+    emit("changed");
+  });
 
 const { data, problem } = useLatest(() => {
   void community.records;
@@ -85,9 +98,21 @@ const why = (entry: Entry) => entry.hidden ?? (entry.withdrawn ? "Taken back by 
               </template>
               <template v-else>Replying to a message that is not shown</template>
             </p>
-            <p class="text">{{ entry.text }}</p>
-            <p class="under muted">
+            <EditText
+              v-if="editing === entry.id"
+              :community="community.id"
+              :post="post"
+              :entry="entry"
+              @done="editing = undefined"
+              @changed="emit('changed')"
+            />
+            <p v-else class="text">{{ entry.text }}</p>
+            <p v-if="editing !== entry.id" class="under muted">
               <button v-if="entry.id !== post" class="link" @click="to = entry.id">Reply</button>
+              <template v-if="entry.received !== null && !entry.withdrawn">
+                <button class="link" @click="editing = entry.id">Edit</button>
+                <button class="link" @click="leaving = entry">Take back</button>
+              </template>
               <span v-if="entry.received !== null" class="screen">{{ arrived(entry.received) }}</span>
             </p>
             <p v-if="originals.has(entry.id)" class="original muted">Before: {{ entry.original }}</p>
@@ -102,6 +127,15 @@ const why = (entry: Entry) => entry.hidden ?? (entry.withdrawn ? "Taken back by 
         :entries="data.entries"
         @changed="emit('changed')"
       />
+      <Dialog v-if="leaving" title="Take this back?" @close="leaving = undefined">
+        <p class="quote muted">{{ leaving.text }}</p>
+        <p>
+          Other members will see that you took it back. They can still open the text, because their computers already
+          have a copy. You cannot undo this.
+        </p>
+        <p v-if="noTaking" role="alert">{{ noTaking.message }}</p>
+        <button class="button go" :disabled="taking" @click="takeBack(leaving.id)">Take back</button>
+      </Dialog>
     </template>
   </div>
 </template>

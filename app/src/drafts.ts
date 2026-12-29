@@ -21,5 +21,5 @@ watch(drafts, () => {
 export function useDraft<T extends Record<string, string>>(name: string, empty: T) {
   drafts[name] ??= { ...empty };
   const draft = drafts[name] as T;
-  return { draft, clear: () => Object.assign(draft, empty) };
+  return { draft, clear: () => Object.assign(draft, empty), forget: () => delete drafts[name] };
 }

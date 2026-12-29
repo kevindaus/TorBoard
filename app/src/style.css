@@ -988,6 +988,10 @@ select {
   justify-self: start;
 }
 
+.message .reply {
+  margin-top: 8px;
+}
+
 .pending {
   border: 1px dashed #4a5058;
 }
