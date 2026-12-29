@@ -51,7 +51,7 @@ const to = (card: Card): Place => ({ community: community.id, post: { id: card.i
       <article v-for="card in data.cards" :key="card.id" class="card post-card" @click.middle="emit('add', to(card))">
         <div class="by">
           <Avatar :tag="card.author.tag" />
-          <AuthorLine :author="card.author" :time="card.time" />
+          <AuthorLine :author="card.author" :time="card.time" @go="(place) => emit('go', place)" />
           <button
             v-if="card.main_topic && !place.mainTopic"
             class="chip"

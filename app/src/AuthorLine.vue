@@ -1,13 +1,22 @@
 <script setup lang="ts">
 import Ago from "./Ago.vue";
 import type { Author } from "./engine";
+import type { Place } from "./tabs";
 import { colorOf } from "./tag";
 
 defineProps<{ author: Author; time: string }>();
+const emit = defineEmits<{ go: [place: Place] }>();
 </script>
 
 <template>
-  <strong class="nick" :style="{ color: colorOf(author.tag) }">{{ author.nickname }}</strong>
+  <button
+    class="nick"
+    title="Show this account"
+    :style="{ color: colorOf(author.tag) }"
+    @click="emit('go', { person: { account: author.account, nickname: author.nickname } })"
+  >
+    {{ author.nickname }}
+  </button>
   <span class="mono muted">{{ author.tag }}</span>
   <Ago class="muted" :time="time" />
   <span

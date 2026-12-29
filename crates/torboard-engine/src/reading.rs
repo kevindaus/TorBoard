@@ -41,6 +41,7 @@ pub struct Query {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Author {
+    pub account: AccountId,
     pub nickname: String,
     /// Which account it is, whatever its nickname.
     pub tag: String,
@@ -102,6 +103,66 @@ pub struct Whole {
     pub entries: Vec<Entry>,
 }
 
+/// Something that an account posted.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Written {
+    pub community: RecordId,
+    /// The post, or the one that this reply is under.
+    pub post: RecordId,
+    pub title: String,
+    pub reply: bool,
+    pub time: Time,
+    /// Empty if its author took it back.
+    pub excerpt: String,
+    pub withdrawn: bool,
+}
+
+/// What this computer knows about an account.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Person {
+    pub account: AccountId,
+    pub tag: String,
+    /// Every nickname it used and when it last did, the latest first.
+    pub names: Vec<(String, Time)>,
+    /// What it says about itself.
+    pub about: Option<(String, Time)>,
+    pub split: bool,
+    /// Why the reader does not want to see it.
+    pub hidden: Option<String>,
+    /// The latest first.
+    pub written: Vec<Written>,
+    /// How many there are, beyond any limit.
+    pub total: usize,
+}
+
+impl Person {
+    pub fn unknown(account: AccountId) -> Self {
+        let (names, written) = (vec![], vec![]);
+        Self { account, tag: account.tag(), names, about: None, split: false, hidden: None, written, total: 0 }
+    }
+
+    /// Adds what another community shows about the same account.
+    pub fn and(mut self, other: Self) -> Self {
+        for (name, time) in other.names {
+            match self.names.iter_mut().find(|(known, _)| *known == name) {
+                Some((_, last)) => *last = time.max(*last),
+                None => self.names.push((name, time)),
+            }
+        }
+        self.names.sort_by_key(|(_, time)| std::cmp::Reverse(*time));
+        let when = |about: &Option<(String, Time)>| about.as_ref().map(|(_, time)| *time);
+        if when(&other.about) > when(&self.about) {
+            self.about = other.about;
+        }
+        self.split |= other.split;
+        self.hidden = self.hidden.or(other.hidden);
+        self.written.extend(other.written);
+        self.written.sort_by_key(|w| std::cmp::Reverse(w.time));
+        self.total += other.total;
+        self
+    }
+}
+
 fn cut(text: &str, max: usize) -> String {
     match text.char_indices().nth(max) {
         Some((at, _)) => format!("{}…", text[..at].trim_end()),
@@ -120,6 +181,7 @@ fn nickname(record: &Record) -> &str {
     match &record.body {
         Body::Topic(t) => &t.nickname,
         Body::Post(p) => &p.nickname,
+        Body::Profile(p) => &p.nickname,
         _ => "",
     }
 }
@@ -157,7 +219,12 @@ impl<'a> Reader<'a> {
 
     fn author(&self, record: &Record) -> Author {
         let author = record.author();
-        Author { nickname: nickname(record).into(), tag: author.tag(), split: self.split.contains(&author) }
+        Author {
+            account: author,
+            nickname: nickname(record).into(),
+            tag: author.tag(),
+            split: self.split.contains(&author),
+        }
     }
 
     fn card(&self, thread: &Thread) -> Card {
@@ -248,6 +315,41 @@ impl Replica {
         let total = cards.len();
         cards.truncate(query.limit);
         Posts { cards, total, hidden }
+    }
+
+    pub fn person(&self, account: &AccountId) -> Person {
+        let mut person = Person::unknown(*account);
+        person.split = self.community.split_accounts().contains(account);
+        person.hidden = self.hidden().get(account).map(reason);
+        for record in self.community.by_author(account) {
+            let (name, time) = (nickname(record), record.header.time);
+            if !name.is_empty() {
+                person = person.and(Person { names: vec![(name.into(), time)], ..Person::unknown(*account) });
+            }
+            // By number, so the last one counts, whatever time it claims.
+            if let Body::Profile(p) = &record.body {
+                person.about = Some((p.text.clone(), time));
+            }
+        }
+        for thread in self.community.threads() {
+            let (title, _) = title(&thread.topic.record);
+            for message in std::iter::once(&thread.topic).chain(&thread.replies) {
+                if message.record.author() == *account {
+                    person.written.push(Written {
+                        community: self.community.id,
+                        post: thread.topic.record.id,
+                        title: title.into(),
+                        reply: message.record.id != thread.topic.record.id,
+                        time: message.record.header.time,
+                        excerpt: if message.retracted { String::new() } else { cut(&message.text, EXCERPT) },
+                        withdrawn: message.retracted,
+                    });
+                }
+            }
+        }
+        person.written.sort_by_key(|w| std::cmp::Reverse(w.time));
+        person.total = person.written.len();
+        person
     }
 
     /// One post with all its replies. Hidden ones are marked, not left out.

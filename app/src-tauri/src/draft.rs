@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 use torboard_core::{
     Body, Record, RecordId, Time,
-    record::{Edit, MainTopic, Post, Reference, Retract, Topic},
+    record::{Edit, MainTopic, Post, Profile, Reference, Retract, Topic},
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -33,6 +33,10 @@ pub enum Draft {
     TakeBack {
         post: RecordId,
         to: RecordId,
+    },
+    /// What the owner says about themselves in this community.
+    Profile {
+        text: String,
     },
     Link {
         to: RecordId,
@@ -75,6 +79,7 @@ impl Draft {
             }
             Self::Edit { to, text, .. } => Body::Edit(Edit { target: *to, text: tidy(text) }),
             Self::TakeBack { to, .. } => Body::Retract(Retract { target: *to }),
+            Self::Profile { text } => Body::Profile(Profile { nickname, text: tidy(text) }),
             // No addresses, because this record is public and stays for good.
             Self::Link { to, label } => Body::Reference(Reference {
                 community: *to,
@@ -91,6 +96,7 @@ impl Draft {
         let nickname = match &record.body {
             Body::Topic(t) => &t.nickname,
             Body::Post(p) => &p.nickname,
+            Body::Profile(p) => &p.nickname,
             _ => "",
         };
         self.body(nickname) == record.body

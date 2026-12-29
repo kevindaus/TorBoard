@@ -1,11 +1,12 @@
 import { computed, ref } from "vue";
 
-/** What a tab shows: Home, another page, a community, one of its main topics, or one post. */
+/** What a tab shows: Home, another page, a community, one of its main topics, one post, or an account. */
 export interface Place {
   page?: "map" | "activity" | "settings";
   community?: string;
   mainTopic?: string;
   post?: { id: string; title: string };
+  person?: { account: string; nickname: string };
   /** Writing a new post here. */
   compose?: boolean;
   /** How much of the list was opened, and how far down the reader was. */
@@ -30,6 +31,7 @@ const same = (a: Place, b: Place) =>
   a.community === b.community &&
   a.mainTopic === b.mainTopic &&
   a.post?.id === b.post?.id &&
+  a.person?.account === b.person?.account &&
   a.compose === b.compose;
 
 export function useTabs() {
@@ -75,7 +77,7 @@ export function useTabs() {
   function close(index = at.value) {
     const [tab] = tabs.value.splice(index, 1);
     if (!tab) return;
-    if (tab.here.community || tab.here.page || tabs.value.length) closed.push({ tab, at: index });
+    if (tab.here.community || tab.here.page || tab.here.person || tabs.value.length) closed.push({ tab, at: index });
     if (closed.length > REMEMBERED) closed.shift();
     if (!tabs.value.length) tabs.value.push(make());
     if (index < at.value || at.value === tabs.value.length) at.value--;

@@ -441,6 +441,28 @@ footer .who .mono {
   display: block;
 }
 
+.self,
+.by .nick {
+  padding: 0;
+  color: inherit;
+  background: none;
+  border: 0;
+}
+
+.self {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  text-align: left;
+}
+
+.by .nick:hover,
+.self:hover strong {
+  text-decoration: underline;
+}
+
 .avatar {
   flex: none;
   width: 34px;
@@ -588,6 +610,7 @@ footer .who .mono {
 }
 
 .by .nick {
+  font-weight: 700;
   font-size: 15px;
 }
 
@@ -1064,6 +1087,11 @@ select {
   .message {
     padding: 10px 0;
     border-top: 1px solid #999;
+  }
+
+  .by .nick {
+    display: inline;
+    color: #000 !important;
   }
 
   .by {

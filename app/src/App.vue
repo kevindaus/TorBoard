@@ -21,6 +21,7 @@ import MainTopics from "./MainTopics.vue";
 import MapPage from "./MapPage.vue";
 import NewMainTopic from "./NewMainTopic.vue";
 import NewPost from "./NewPost.vue";
+import PersonPage from "./PersonPage.vue";
 import PostList from "./PostList.vue";
 import PostThread from "./PostThread.vue";
 import SettingsPage from "./SettingsPage.vue";
@@ -50,11 +51,12 @@ const { tabs, at, current, add, go, back, forward, close, press } = useTabs();
 const here = computed(() => current.value.here);
 const sort = ref<Sort>("latest_reply");
 const find = (id?: string) => communities.value.find((c) => c.id === id);
+const mine = computed(() => !!view.value.me && here.value.person?.account === view.value.me.account);
 /** Replies to this post that are still being signed, or new things in this list. */
 const pending = computed(() =>
   view.value.writing.filter(({ community, draft }) => {
     const { post, mainTopic } = here.value;
-    if (community !== here.value.community || draft.kind === "link") return false;
+    if (community !== here.value.community || draft.kind === "link" || draft.kind === "profile") return false;
     if ("post" in draft) return draft.post === post?.id;
     return !post && (!mainTopic || draft.kind !== "post" || draft.main_topic === mainTopic);
   }),
@@ -87,7 +89,7 @@ const name = (place: Place) =>
     ? PAGES[place.page]
     : place.compose
       ? "New post"
-      : (place.post?.title ?? place.mainTopic ?? find(place.community)?.name ?? "Home");
+      : (place.post?.title ?? place.person?.nickname ?? place.mainTopic ?? find(place.community)?.name ?? "Home");
 
 // The name that a saved PDF gets.
 watch(
@@ -104,7 +106,7 @@ watch(
   () => here.value,
   () => {
     placed = false;
-    if (!here.value.community) nextTick(ready);
+    if (!here.value.community && !here.value.person) nextTick(ready);
   },
 );
 function ready() {
@@ -189,7 +191,13 @@ onUnmounted(() => {
   <SignUp v-if="view.state === 'signing_up'" :me="view.me" @changed="refresh" />
   <template v-else>
     <nav class="rail" aria-label="Communities">
-      <button class="tile home" :class="{ on: !open && !here.page }" aria-label="Home" title="Home" @click="go({})">
+      <button
+        class="tile home"
+        :class="{ on: !open && !here.page && !here.person }"
+        aria-label="Home"
+        title="Home"
+        @click="go({})"
+      >
         <svg width="26" height="26" viewBox="0 0 28 28" aria-hidden="true">
           <path d="M3 5h22v13H14l-6 6v-6H3z" fill="currentColor" />
           <path class="lines" d="M8 10h12M8 14h7" stroke-width="2" />
@@ -266,11 +274,17 @@ onUnmounted(() => {
           Version {{ release.version }} is available
         </button>
         <p v-if="view.me" class="who">
-          <Avatar :tag="view.me.tag" />
-          <span class="grow"
-            ><strong>{{ view.me.nickname || "Your account" }}</strong
-            ><span class="mono">{{ view.me.tag }}</span></span
+          <button
+            class="self"
+            title="Your profile"
+            @click="go({ person: { account: view.me.account, nickname: view.me.nickname } })"
           >
+            <Avatar :tag="view.me.tag" />
+            <span
+              ><strong>{{ view.me.nickname || "Your account" }}</strong
+              ><span class="mono">{{ view.me.tag }}</span></span
+            >
+          </button>
           <button class="gear" aria-label="Settings" title="Settings" @click="go({ page: 'settings' })">
             <svg
               width="19"
@@ -355,6 +369,17 @@ onUnmounted(() => {
           @changed="refresh"
           @backup="dialog = 'backup'"
           @tour="dialog = 'tour'"
+        />
+        <PersonPage
+          v-else-if="here.person"
+          :key="`${current.key} ${here.person.account}`"
+          :place="here"
+          :communities="communities"
+          :mine="mine"
+          :writing="mine ? view.writing.filter((w) => w.draft.kind === 'profile') : []"
+          @go="go"
+          @changed="refresh"
+          @ready="ready"
         />
         <NewPost
           v-else-if="open && here.compose"

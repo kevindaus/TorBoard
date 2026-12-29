@@ -10,7 +10,7 @@ const running: View = {
   folder: "/data",
   vpn_off: false,
   toured: true,
-  me: { nickname: "kevin", tag: "7f3a-9c2e-11d0-4b7c", backed_up: true, in_file: false },
+  me: { account: "k", nickname: "kevin", tag: "7f3a-9c2e-11d0-4b7c", backed_up: true, in_file: false },
   connected: 1,
   communities: [],
   founding: null,
@@ -104,7 +104,7 @@ test("shows names from other people as plain text", async () => {
   expect(app.text()).toContain("<img src=x>");
 });
 
-const author = { nickname: "mara", tag: "1f3a-9c2e-11d0-4b7c", split: false };
+const author = { account: "m", nickname: "mara", tag: "1f3a-9c2e-11d0-4b7c", split: false };
 const time = "2026-12-29T10:00:00Z";
 const card = (id: string, more: Partial<Card> = {}): Card => ({
   ...{ id, author, main_topic: "Kernel", title: `Post ${id}`, excerpt: "Hello", time, latest: time },
@@ -252,6 +252,64 @@ test("writes a post and a reply, and keeps drafts", async () => {
   await button("Take back").at(-1)!.trigger("click");
   await flushPromises();
   expect(written[3]).toEqual({ kind: "take_back", post: "a", to: "a" });
+});
+
+test("shows an account and lets the owner describe themselves", async () => {
+  const saved: string[] = [];
+  const asked: string[] = [];
+  const app = await show({ communities: [linux] }, () => ({
+    main_topics: () => [],
+    posts: () => ({ cards: [card("a")], total: 1, hidden: 0 }),
+    person: ({ account }) => {
+      asked.push(account);
+      return {
+        account,
+        tag: author.tag,
+        names: [
+          ["marie", time],
+          ["mara", time],
+        ],
+        about: ["I fix routers.", time],
+        split: false,
+        hidden: account === "m" ? "You blocked this account." : null,
+        written: [
+          {
+            community: linux.id,
+            post: "a",
+            title: "Post a",
+            reply: true,
+            time,
+            excerpt: "Try Debian",
+            withdrawn: false,
+          },
+        ],
+        total: 1,
+      };
+    },
+    introduce: ({ text }) => void saved.push(text),
+  }));
+  await app.get("nav [aria-label=Linux]").trigger("click");
+  await flushPromises();
+  await app.get(".nick").trigger("click");
+  await flushPromises();
+  expect(app.get("main").text()).toContain("Also posted as mara");
+  expect(app.get("main").text()).not.toContain("I fix routers.");
+  await app.get("main .link").trigger("click");
+  expect(app.get("main").text()).toContain("I fix routers.");
+  expect(app.get("main .card").text()).toContain("Try Debian");
+  expect(app.get("main").text()).not.toContain("Edit profile");
+
+  await app.get(".self").trigger("click");
+  await flushPromises();
+  expect(asked).toEqual(["m", "k"]);
+  await app
+    .findAll("main button")
+    .find((b) => b.text() === "Edit profile")!
+    .trigger("click");
+  await app.get("#about").setValue("I fix printers.");
+  await app.get("main form").trigger("submit");
+  await flushPromises();
+  expect(saved).toEqual(["I fix printers."]);
 });
 
 test("prints a thread, and nothing else", async () => {

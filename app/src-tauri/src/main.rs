@@ -13,10 +13,10 @@ use engine::{Activity, Engine, Problem, View, Ways};
 use map::Map;
 use std::{path::PathBuf, sync::Arc};
 use tauri::{Manager, RunEvent, State};
-use torboard_core::RecordId;
+use torboard_core::{AccountId, RecordId};
 use torboard_engine::{
     Connect,
-    reading::{MainTopic, Posts, Query, Whole},
+    reading::{MainTopic, Person, Posts, Query, Whole},
 };
 
 type App<'a> = State<'a, Arc<Engine>>;
@@ -96,6 +96,16 @@ async fn posts(app: App<'_>, community: RecordId, query: Query) -> Result<Posts,
 #[tauri::command]
 async fn whole(app: App<'_>, community: RecordId, post: RecordId) -> Result<Whole, Problem> {
     wait(app, move |e| Ok(e.whole(community, post)?)).await
+}
+
+#[tauri::command]
+async fn person(app: App<'_>, account: AccountId, limit: usize) -> Result<Person, Problem> {
+    wait(app, move |e| Ok(e.person(account, limit)?)).await
+}
+
+#[tauri::command]
+async fn introduce(app: App<'_>, text: String) -> Result<(), Problem> {
+    Ok(app.introduce(&text)?)
 }
 
 #[tauri::command]
@@ -205,6 +215,8 @@ fn main() {
             main_topics,
             posts,
             whole,
+            person,
+            introduce,
             explore,
             link_communities,
             write,

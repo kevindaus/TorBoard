@@ -23,6 +23,7 @@ export interface MainTopic {
 }
 
 export interface Author {
+  account: string;
   nickname: string;
   tag: string;
   /** Two different histories are signed with this account's key. */
@@ -79,7 +80,30 @@ export interface Whole {
   entries: Entry[];
 }
 
+/** What this computer knows about an account. */
+export interface Person {
+  account: string;
+  tag: string;
+  /** Every nickname it used and when it last did, the latest first. */
+  names: [name: string, last: string][];
+  about: [text: string, time: string] | null;
+  split: boolean;
+  hidden: string | null;
+  /** The latest first. */
+  written: {
+    community: string;
+    post: string;
+    title: string;
+    reply: boolean;
+    time: string;
+    excerpt: string;
+    withdrawn: boolean;
+  }[];
+  total: number;
+}
+
 export interface Me {
+  account: string;
   nickname: string;
   tag: string;
   backed_up: boolean;
@@ -110,6 +134,7 @@ export type Draft =
   /** `to` is the post itself or one of its replies. */
   | { kind: "edit"; post: string; to: string; text: string }
   | { kind: "take_back"; post: string; to: string }
+  | { kind: "profile"; text: string }
   | { kind: "link"; to: string; label: string };
 
 /** Something being signed. The computer has to solve a puzzle first. */
@@ -184,6 +209,9 @@ export const getInvite = (community: string) => invoke<string>("invite", { commu
 export const getMainTopics = (community: string) => invoke<MainTopic[]>("main_topics", { community });
 export const getPosts = (community: string, query: Query) => invoke<Posts>("posts", { community, query });
 export const getWhole = (community: string, post: string) => invoke<Whole>("whole", { community, post });
+export const getPerson = (account: string, limit: number) => invoke<Person>("person", { account, limit });
+/** Shown wherever the owner has posted before. */
+export const introduce = (text: string) => invoke("introduce", { text });
 /** With 0 steps, only what this computer knows already. */
 export const explore = (steps: number) => invoke<CommunityMap>("explore", { steps });
 export const linkCommunities = (from: string, to: string) => invoke("link_communities", { from, to });

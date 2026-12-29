@@ -27,7 +27,7 @@ use torboard_engine::{
     CommunityLink, Connect, Member, Replica, Role, Session,
     activity::Event,
     member::{Copy, Summary, Timing},
-    reading::{MainTopic, Posts, Query, Whole},
+    reading::{MainTopic, Person, Posts, Query, Whole},
     session::my_id,
 };
 use torboard_net::{Address, Connection};
@@ -98,6 +98,7 @@ pub enum State {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Me {
+    pub account: AccountId,
     pub nickname: String,
     /// The part of the account's ID that people compare.
     pub tag: String,
@@ -414,6 +415,7 @@ impl Engine {
             toured: saved.toured,
             vpn_off: saved.only_device.as_deref().is_some_and(|d| vpn::index(d).is_none()),
             me: saved.account.map(|id| Me {
+                account: id,
                 nickname: saved.nickname,
                 tag: id.tag(),
                 backed_up: saved.backed_up,
@@ -662,6 +664,30 @@ impl Engine {
 
     pub fn whole(&self, community: RecordId, post: RecordId) -> Result<Whole> {
         self.member()?.read(&community, |r| r.whole(&post))?.context("This post is not on this computer.")
+    }
+
+    /// What all joined communities show about an account.
+    pub fn person(&self, account: AccountId, limit: usize) -> Result<Person> {
+        let member = self.member()?;
+        let mut person = Person::unknown(account);
+        for community in member.communities() {
+            person = person.and(member.read(&community.id, |r| r.person(&account))?);
+        }
+        person.written.truncate(limit);
+        Ok(person)
+    }
+
+    /// Changes what the owner says about themselves, wherever they have
+    /// written before. Elsewhere it would cost minutes of computing.
+    pub fn introduce(self: &Arc<Self>, text: &str) -> Result<()> {
+        let account = lock(&self.saved).account.context("There is no account yet.")?;
+        let member = self.member()?;
+        let written_in =
+            |id: &RecordId| member.read(id, |r| r.community.by_author(&account).next().is_some()).unwrap_or(false);
+        let mut communities: Vec<_> = member.communities().into_iter().map(|c| c.id).collect();
+        communities.retain(written_in);
+        ensure!(!communities.is_empty(), "Post something in a community first. Your profile is shown where you post.");
+        communities.into_iter().try_for_each(|id| self.write(id, Draft::Profile { text: text.into() }))
     }
 
     /// Communities up to `steps` links away. With 0, only what is known here.
@@ -994,8 +1020,22 @@ mod tests {
             until(engine, |v| v.communities[0].records == 5).await;
             let entries = engine.whole(id, post).unwrap().entries;
             assert!(entries[0].withdrawn);
+            let person = engine.person(entries[1].author.account, 10).unwrap();
+            assert_eq!((person.names[0].0.as_str(), person.total), ("mara", 1));
+            assert_eq!(
+                (person.written[0].title.as_str(), person.written[0].excerpt.as_str()),
+                ("Hello", "Hello Kevin")
+            );
             assert_eq!((entries[1].text.as_str(), entries[1].original.as_deref()), ("Hello Kevin", Some("Hi Kevin")));
         }
+
+        let account = mara.view().await.me.unwrap().account;
+        mara.rename("marie").unwrap();
+        mara.introduce("I fix routers.").unwrap();
+        until(&kevin, |v| v.communities[0].records == 6).await;
+        let person = kevin.person(account, 0).unwrap();
+        assert_eq!(person.names.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["marie", "mara"]);
+        assert_eq!((person.about.unwrap().0.as_str(), person.written.len(), person.total), ("I fix routers.", 0, 1));
         kevin.stop().await;
         mara.stop().await;
     }

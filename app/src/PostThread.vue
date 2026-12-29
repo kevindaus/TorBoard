@@ -86,7 +86,7 @@ const why = (entry: Entry) => entry.hidden ?? (entry.withdrawn ? "Taken back by 
           <Avatar :tag="entry.author.tag" />
           <div>
             <div class="by">
-              <AuthorLine :author="entry.author" :time="entry.time" />
+              <AuthorLine :author="entry.author" :time="entry.time" @go="(place) => emit('go', place)" />
               <button v-if="entry.original !== null" class="link" @click="toggle(originals, entry.id)">
                 {{ originals.has(entry.id) ? "Hide the original" : "Edited" }}
               </button>

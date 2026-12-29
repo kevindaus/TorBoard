@@ -11,10 +11,12 @@ const title = computed(() => {
   const { draft } = writing;
   return draft.kind === "post" ? draft.title : draft.kind === "main_topic" ? draft.name : undefined;
 });
-const doing = computed(() => {
-  const { kind } = writing.draft;
-  return kind === "edit" ? "Saving your edit…" : kind === "take_back" ? "Taking it back…" : "Posting…";
-});
+const DOING: Partial<Record<Writing["draft"]["kind"], string>> = {
+  edit: "Saving your edit…",
+  take_back: "Taking it back…",
+  profile: "Saving your profile…",
+};
+const doing = computed(() => DOING[writing.draft.kind] ?? "Posting…");
 const text = computed(() => ("text" in writing.draft ? writing.draft.text : ""));
 const act = (what: (id: number) => Promise<unknown>) =>
   run(async () => {
