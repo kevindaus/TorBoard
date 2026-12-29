@@ -1,0 +1,25 @@
+[package]
+name = "torboard-app"
+description = "The TorBoard desktop app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[build-dependencies]
+tauri-build = "2.8.1"
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+tauri = "2.13.1"
+tokio.workspace = true
+torboard-engine.workspace = true
+torboard-store.workspace = true
+tracing.workspace = true
+tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+torboard-core.workspace = true

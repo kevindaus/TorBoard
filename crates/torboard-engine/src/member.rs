@@ -24,7 +24,7 @@ use tokio::{
     task::block_in_place,
 };
 use torboard_core::{
-    AccountId, RecordId, Time,
+    AccountId, Kind, RecordId, Time,
     discover::{Card, Fetched, Graph, Limits, discover},
     id::hash,
     manifest::{Manifest, SegmentInfo},
@@ -99,6 +99,16 @@ struct Links {
     changed: Option<Instant>,
 }
 
+/// One community at a glance.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Summary {
+    pub id: RecordId,
+    pub name: String,
+    pub description: String,
+    pub topics: usize,
+    pub replies: usize,
+}
+
 pub struct Member {
     home: Home,
     me: Option<AccountId>,
@@ -159,6 +169,22 @@ impl Member {
 
     pub fn torrents(&self) -> Option<&Torrents> {
         self.torrents.as_ref()
+    }
+
+    /// What this computer holds, sorted by name.
+    pub fn communities(&self) -> Vec<Summary> {
+        let summary = |(id, joined): (RecordId, Arc<Joined>)| {
+            joined.with(|r| Summary {
+                id,
+                name: r.community.genesis.name.clone(),
+                description: r.community.genesis.description.clone(),
+                topics: r.community.count(Kind::Topic),
+                replies: r.community.count(Kind::Post),
+            })
+        };
+        let mut found: Vec<_> = self.all_joined().into_iter().map(summary).collect();
+        found.sort_by_cached_key(|s| (s.name.to_lowercase(), s.id));
+        found
     }
 
     /// Runs until the network stops.

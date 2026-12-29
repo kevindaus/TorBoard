@@ -2,7 +2,7 @@
 
 A forum with no server. A community is a set of small signed text records that every member keeps a copy of. Nobody owns or moderates it, and each person decides what they see.
 
-This is the Phase 2 prototype: a command-line tool that proves the risky parts before any app is built. **It is not ready for real use.** Its formats can still change, and other peers can see your IP address.
+This is a prototype: a command-line tool that proves the risky parts, and the first version of a desktop app. **It is not ready for real use.** Its formats can still change, and other peers can see your IP address.
 
 ## Try it
 
@@ -31,6 +31,30 @@ Creating a community takes about 5 minutes of computing, and so does an account'
 
 Everything is stored in `torboard-data` as plain text, apart from `account.key`, which must stay secret. This prototype keeps that key in an ordinary file. The app will use the operating system's credential store.
 
+## The desktop app
+
+The `app` folder holds the start of the desktop app. It opens a window, runs the same engine as the command-line tool and shows the communities on this computer. It cannot create accounts, join communities or show posts yet.
+
+You need Rust, [Node.js](https://nodejs.org) 22 or newer, and [what Tauri needs](https://v2.tauri.app/start/prerequisites/) on your operating system.
+
+```sh
+cd app
+npm ci
+npm run tauri dev     # try it
+npm run tauri build   # make an installer, in target/release/bundle
+```
+
+It goes online as soon as it opens. Set `TORBOARD_HOME` to use the same folder as the command-line tool.
+
+| Shortcut (⌘ instead of Ctrl on a Mac) | |
+|---|---|
+| Ctrl+T, Ctrl+W | New tab, close tab |
+| Ctrl+Shift+T | Reopen the last closed tab |
+| Ctrl+Tab, Ctrl+Shift+Tab (Ctrl on a Mac too) | Next tab, previous tab |
+| Ctrl+1 to Ctrl+8, Ctrl+9 | That tab, the last tab |
+
+Pull requests build the app on Windows, macOS and Linux and check that it opens.
+
 ## Test between two homes
 
 This is the one Phase 2 check that a single computer cannot do. It needs two homes on different internet connections, and a third peer that both can reach, such as a small rented server. The third peer only introduces them.
@@ -45,7 +69,9 @@ If step 3 never appears, that pair of routers needs a relay. Please note which r
 ## Tests
 
 ```sh
-cargo test --workspace                 # rules, storage, sync, BitTorrent
+cargo test                             # rules, storage, sync, BitTorrent
+cargo test -p torboard-app             # the app, after `npm run build` in app
+(cd app && npm test)                   # the app's window
 sudo tests/phase2.sh                   # real programs behind pretend home routers
 sudo STRICT=1 tests/phase2.sh          # the same with stricter routers
 sudo tests/vpn.sh                      # nothing leaks when a VPN drops
@@ -65,6 +91,8 @@ The scripts in `tests` need Linux and a finished `cargo build`.
 | `torboard-torrent` | History files over BitTorrent, with librqbit |
 | `torboard-engine` | Joins the four above into a working member |
 | `torboard-cli` | The `torboard` command |
+| `app/src-tauri` | The app's window and its link to the engine |
+| `app/src` | What the window shows, in Vue |
 
 `vendor` holds two libraries with small changes. See [vendor/README.md](vendor/README.md).
 

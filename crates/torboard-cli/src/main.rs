@@ -9,19 +9,16 @@ use std::{
     io::Write,
     net::SocketAddr,
     path::PathBuf,
-    sync::Arc,
     time::{Duration, Instant},
 };
-use tokio::sync::mpsc;
 use torboard_core::{
     Account, AccountId, Body, RecordId, Time,
     discover::Limits,
     record::{BlockEntry, Blocklist, Edit, Genesis, Post, Reference, Retract, Topic},
 };
-use torboard_engine::{CommunityLink, Member, Replica, member::Timing, replica::Settings, segment};
-use torboard_net::{Address, Incoming, Network, Options};
+use torboard_engine::{CommunityLink, Replica, Role, Session, replica::Settings, segment, session::my_id};
+use torboard_net::Address;
 use torboard_store::Home;
-use torboard_torrent::{Dht, Torrents};
 
 #[derive(Parser)]
 #[command(name = "torboard", version, about = "A forum with no server. Prototype, not ready for real use.")]
@@ -276,7 +273,7 @@ async fn main() -> Result<()> {
         }
         Command::Ref(command) => reference(&home, command),
         Command::Discover { start, depth, connect } => {
-            let session = Session::start(&home, &connect, Role::Visitor).await?;
+            let session = Session::start(&home, &connect.options(), Role::Visitor).await?;
             let limits = Limits { max_depth: depth, ..Default::default() };
             let hints = start.peers.iter().chain(&connect.peer).cloned().collect();
             let graph = session.member.discover(start.community, hints, limits).await;
@@ -295,10 +292,6 @@ async fn main() -> Result<()> {
 fn my_account(home: &Home) -> Result<Account> {
     let secret = home.secret("account.key")?.context("no account here yet. Run: torboard account create")?;
     Ok(Account::from_secret(&secret))
-}
-
-fn my_id(home: &Home) -> Result<Option<AccountId>> {
-    Ok(home.secret("account.key")?.map(|s| Account::from_secret(&s).id()))
 }
 
 fn open(home: &Home, link: &CommunityLink) -> Result<Replica> {
@@ -383,7 +376,7 @@ async fn community(home: &Home, command: CommunityCommand) -> Result<()> {
             println!("torboard:{}", replica.community.id);
         }
         CommunityCommand::Join { link, connect } => {
-            let session = Session::start(home, &connect, Role::Visitor).await?;
+            let session = Session::start(home, &connect.options(), Role::Visitor).await?;
             let hints: Vec<_> = link.peers.iter().chain(&connect.peer).cloned().collect();
             let added = session.member.join(&link.community, &hints).await?;
             let replica = open(home, &link)?;
@@ -484,7 +477,7 @@ async fn fetch(
 ) -> Result<()> {
     let id = link.community;
     let held = home.folder(&id).segments()?;
-    let session = Session::start(home, connect, Role::Visitor).await?;
+    let session = Session::start(home, &connect.options(), Role::Visitor).await?;
     let hints: Vec<_> = link.peers.iter().chain(&connect.peer).cloned().collect();
     let manifests = session.member.manifests(&id, &hints).await?;
     ensure!(!manifests.is_empty(), "nobody has published any history");
@@ -528,68 +521,14 @@ async fn fetch(
     Ok(())
 }
 
-enum Role {
-    /// Online only for one command, under a throwaway network identity.
-    Visitor,
-    Resident {
-        port: u16,
-        public: Vec<Address>,
-        sync_every: Duration,
-        torrent_port: u16,
-    },
-}
-
-struct Session {
-    member: Arc<Member>,
-    incoming: Option<mpsc::Receiver<Incoming>>,
-}
-
-impl Session {
-    async fn start(home: &Home, connect: &Connect, role: Role) -> Result<Self> {
-        let mut key = [0; 32];
-        getrandom::fill(&mut key)?;
-        let (port, public, torrent_port, timing) = match role {
-            Role::Visitor => (0, vec![], 0, Timing::default()),
-            Role::Resident { port, public, sync_every, torrent_port } => {
-                // One identity for both would let others link the VPN's address
-                // to the usual one.
-                let name = if connect.only_device.is_some() { "network-vpn.key" } else { "network.key" };
-                match home.secret(name)? {
-                    Some(saved) => key = saved,
-                    None => home.save_secret(name, &key)?,
-                }
-                (port, public, torrent_port, Timing { sync_every, ..Default::default() })
-            }
-        };
-        let mut listen = vec![format!("/ip4/0.0.0.0/udp/{port}/quic-v1")];
-        if connect.only_device.is_none() {
-            listen.push(format!("/ip4/0.0.0.0/tcp/{port}"));
+impl Connect {
+    fn options(&self) -> torboard_engine::Connect {
+        torboard_engine::Connect {
+            peers: self.peer.clone(),
+            dht: !self.no_dht,
+            local: !self.no_local,
+            only_device: self.only_device.clone(),
         }
-        let options = Options {
-            key,
-            listen: listen.iter().map(|a| a.parse()).collect::<Result<_, _>>()?,
-            public,
-            local_discovery: !connect.no_local,
-            device: connect.only_device.clone(),
-        };
-        let (network, incoming) = Network::start(options)?;
-        let torrents = Torrents::start(torboard_torrent::Options {
-            downloads: home.path().join("downloads"),
-            port: torrent_port,
-            // The public network is entered by looking up names, and those
-            // lookups go through the operating system.
-            dht: if connect.no_dht || connect.only_device.is_some() { Dht::Off } else { Dht::Public },
-            device: connect.only_device.clone(),
-        })
-        .await?;
-        let member = Arc::new(Member::new(home.clone(), my_id(home)?, network, Some(torrents), timing));
-        member.load().await?;
-        for peer in &connect.peer {
-            if let Err(error) = member.network().dial(peer.clone()).await {
-                tracing::warn!(%peer, %error, "could not connect");
-            }
-        }
-        Ok(Self { member, incoming: Some(incoming) })
     }
 }
 
@@ -598,8 +537,7 @@ async fn run(home: &Home, connect: &Connect, role: Role) -> Result<()> {
         Role::Resident { port, public, .. } if !public.is_empty() && *port != 0 => Some(*port),
         _ => None,
     };
-    let mut session = Session::start(home, connect, role).await?;
-    let member = session.member.clone();
+    let Session { member, incoming } = Session::start(home, &connect.options(), role).await?;
     if let Some(port) = member.torrents().and_then(|t| t.port()) {
         println!("sharing history over BitTorrent on port {port}");
     }
@@ -609,7 +547,6 @@ async fn run(home: &Home, connect: &Connect, role: Role) -> Result<()> {
     }
     let entering = member.clone();
     tokio::spawn(async move { entering.enter(announce).await });
-    let incoming = session.incoming.take().context("already running")?;
     tokio::select! {
         _ = member.clone().run(incoming) => {}
         _ = tokio::signal::ctrl_c() => {}

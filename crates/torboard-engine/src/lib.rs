@@ -5,8 +5,10 @@ pub mod link;
 pub mod member;
 pub mod replica;
 pub mod segment;
+pub mod session;
 pub mod sync;
 
 pub use link::CommunityLink;
 pub use member::Member;
 pub use replica::Replica;
+pub use session::{Connect, Role, Session};

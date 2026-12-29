@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
-members = ["crates/*"]
+members = ["crates/*", "app/src-tauri"]
+# The app also needs Node.js and, on Linux, WebKitGTK.
+default-members = ["crates/*"]
 exclude = ["vendor"]
 
 [workspace.package]
