@@ -20,11 +20,14 @@ pub struct Connect {
     /// Use only this network interface, such as a VPN's (Linux only). Turns
     /// off `dht` and `local`, which would use the normal connection.
     pub only_device: Option<String>,
+    /// Wait for nobody and look for nobody, so that a community can be read
+    /// while `only_device` is missing.
+    pub offline: bool,
 }
 
 impl Default for Connect {
     fn default() -> Self {
-        Self { peers: vec![], dht: true, local: true, only_device: None }
+        Self { peers: vec![], dht: true, local: true, only_device: None, offline: false }
     }
 }
 
@@ -67,27 +70,33 @@ impl Session {
             }
         };
         let mut listen = vec![format!("/ip4/0.0.0.0/udp/{port}/quic-v1")];
-        if connect.only_device.is_none() {
+        if connect.offline {
+            listen.clear();
+        } else if connect.only_device.is_none() {
             listen.push(format!("/ip4/0.0.0.0/tcp/{port}"));
         }
         let options = Options {
             key,
             listen: listen.iter().map(|a| a.parse()).collect::<Result<_, _>>()?,
             public,
-            local_discovery: connect.local,
+            local_discovery: connect.local && !connect.offline,
             device: connect.only_device.clone(),
         };
         let (network, incoming) = Network::start(options)?;
-        let torrents = Torrents::start(torboard_torrent::Options {
-            downloads: home.path().join("downloads"),
-            port: torrent_port,
-            // The public network is entered by looking up names, and those
-            // lookups go through the operating system.
-            dht: if connect.dht && connect.only_device.is_none() { Dht::Public } else { Dht::Off },
-            device: connect.only_device.clone(),
-        })
-        .await?;
-        let member = Arc::new(Member::new(home.clone(), me, network, Some(torrents), timing));
+        let torrents = if connect.offline {
+            None
+        } else {
+            let options = torboard_torrent::Options {
+                downloads: home.path().join("downloads"),
+                port: torrent_port,
+                // The public network is entered by looking up names, and those
+                // lookups go through the operating system.
+                dht: if connect.dht && connect.only_device.is_none() { Dht::Public } else { Dht::Off },
+                device: connect.only_device.clone(),
+            };
+            Some(Torrents::start(options).await?)
+        };
+        let member = Arc::new(Member::new(home.clone(), me, network, torrents, timing));
         member.load().await?;
         for peer in &connect.peers {
             if let Err(error) = member.network().dial(peer.clone()).await {

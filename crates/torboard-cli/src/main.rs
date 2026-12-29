@@ -542,6 +542,7 @@ impl Connect {
             dht: !self.no_dht,
             local: !self.no_local,
             only_device: self.only_device.clone(),
+            offline: false,
         }
     }
 }

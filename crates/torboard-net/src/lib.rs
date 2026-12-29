@@ -133,6 +133,7 @@ enum Command {
     Find(Vec<u8>, oneshot::Sender<Vec<Peer>>),
     Connections(oneshot::Sender<Vec<Connection>>),
     Addresses(oneshot::Sender<Vec<Address>>),
+    Stop(oneshot::Sender<()>),
 }
 
 /// A handle to the running network. It stops when every copy is dropped.
@@ -209,6 +210,11 @@ impl Network {
     /// This peer's own addresses, including any through a relay.
     pub async fn addresses(&self) -> Vec<Address> {
         self.ask(Command::Addresses).await.unwrap_or_default()
+    }
+
+    /// Closes every connection, for all copies of this handle.
+    pub async fn stop(&self) {
+        _ = self.ask(Command::Stop).await;
     }
 }
 

@@ -35,3 +35,4 @@ opt-level = 2
 # See vendor/README.md.
 librqbit-tracker-comms = { path = "vendor/librqbit-tracker-comms" }
 libp2p-quic = { path = "vendor/libp2p-quic" }
+libp2p-mdns = { path = "vendor/libp2p-mdns" }

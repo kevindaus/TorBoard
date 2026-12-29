@@ -86,6 +86,8 @@ export interface View {
   state: "starting" | "signing_up" | "running" | "failed";
   problem: string | null;
   folder: string;
+  /** The VPN that TorBoard keeps to is off. */
+  vpn_off: boolean;
   me: Me | null;
   connected: number;
   communities: Community[];
@@ -172,3 +174,16 @@ export const linkCommunities = (from: string, to: string) => invoke("link_commun
 export const dismissWriting = (id: number) => invoke("dismiss_writing", { id });
 export const getActivity = () => invoke<Activity>("activity");
 export const pause = (community: string, paused: boolean) => invoke("pause", { community, paused });
+
+/** How TorBoard connects, and how it could. */
+export interface Ways {
+  /** Whether this operating system can keep TorBoard to a VPN. */
+  supported: boolean;
+  /** VPNs that are on, and the chosen one. */
+  vpns: string[];
+  only: string | null;
+}
+
+export const rename = (nickname: string) => invoke("rename", { nickname });
+export const getWays = () => invoke<Ways>("ways");
+export const keepTo = (vpn: string | null) => invoke("keep_to", { vpn });

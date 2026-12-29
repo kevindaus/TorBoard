@@ -4,8 +4,9 @@
 mod engine;
 mod keys;
 mod map;
+mod vpn;
 
-use engine::{Activity, Engine, Problem, View};
+use engine::{Activity, Engine, Problem, View, Ways};
 use map::Map;
 use std::{path::PathBuf, sync::Arc};
 use tauri::{Manager, RunEvent, State};
@@ -120,6 +121,21 @@ async fn pause(app: App<'_>, community: RecordId, paused: bool) -> Result<(), Pr
     wait(app, move |e| Ok(e.pause(community, paused)?)).await
 }
 
+#[tauri::command]
+async fn rename(app: App<'_>, nickname: String) -> Result<(), Problem> {
+    wait(app, move |e| Ok(e.rename(&nickname)?)).await
+}
+
+#[tauri::command]
+async fn ways(app: App<'_>) -> Result<Ways, Problem> {
+    wait(app, |e| Ok(e.ways())).await
+}
+
+#[tauri::command]
+async fn keep_to(app: App<'_>, vpn: Option<String>) -> Result<(), Problem> {
+    wait(app, move |e| Ok(e.keep_to(vpn)?)).await
+}
+
 /// The usual Mac menu, except that ⌘W is left to the window's own tabs.
 #[cfg(target_os = "macos")]
 fn menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
@@ -167,7 +183,10 @@ fn main() {
             link_communities,
             dismiss_writing,
             activity,
-            pause
+            pause,
+            rename,
+            ways,
+            keep_to
         ])
         .setup(|app| {
             // The same variable as the command-line tool, so both can share a folder.

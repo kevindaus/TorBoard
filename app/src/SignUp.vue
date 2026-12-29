@@ -2,6 +2,7 @@
 import { computed, ref } from "vue";
 import Avatar from "./Avatar.vue";
 import BackupWords from "./BackupWords.vue";
+import ConnectionChoice from "./ConnectionChoice.vue";
 import { createAccount, goOnline, restoreAccount, type Me } from "./engine";
 import { useTask } from "./task";
 
@@ -86,9 +87,9 @@ const online = () =>
         </p>
         <p>
           TorBoard connects members’ computers directly. An IP address shows roughly where you are and which internet
-          company you use.
+          company you use. A VPN hides it from other members.
         </p>
-        <p class="muted">A VPN hides it from other members. If you want that, turn yours on before you continue.</p>
+        <ConnectionChoice />
         <p v-if="problem" role="alert">{{ problem.message }}</p>
         <button type="button" class="button go" :disabled="busy" @click="online">Continue and go online</button>
       </template>

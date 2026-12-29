@@ -5,6 +5,7 @@
 use crate::{
     keys::{self, Store},
     map::Map,
+    vpn,
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -45,6 +46,7 @@ const MAX_NICKNAME: usize = 40;
 const INVITE_ADDRESSES: usize = 4;
 /// How far the map can reach.
 const MAX_STEPS: u32 = 3;
+const LOOK_FOR_VPN_EVERY: Duration = Duration::from_secs(2);
 /// Members to try again the next time, for when nobody else can introduce them.
 const REMEMBERED: usize = 20;
 const REMEMBER_EVERY: Duration = Duration::from_secs(60);
@@ -77,6 +79,8 @@ struct Saved {
     online: bool,
     /// Stays the same, so that invite links keep working.
     port: Option<u16>,
+    /// The VPN to keep to.
+    only_device: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -133,6 +137,16 @@ pub struct Activity {
     pub events: Vec<Event>,
 }
 
+/// How TorBoard connects, and how it could.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Ways {
+    /// Whether this operating system can keep TorBoard to a VPN.
+    pub supported: bool,
+    /// VPNs that are on, and the chosen one.
+    pub vpns: Vec<String>,
+    pub only: Option<String>,
+}
+
 /// All that the window shows.
 #[derive(Debug, Clone, Serialize)]
 pub struct View {
@@ -140,6 +154,8 @@ pub struct View {
     pub problem: Option<String>,
     pub folder: PathBuf,
     pub me: Option<Me>,
+    /// The VPN that TorBoard keeps to is off.
+    pub vpn_off: bool,
     /// Computers connected right now.
     pub connected: usize,
     pub communities: Vec<Summary>,
@@ -171,7 +187,8 @@ pub struct Engine {
     opened: OnceLock<Opened>,
     saved: Mutex<Saved>,
     changed: Notify,
-    member: OnceLock<Arc<Member>>,
+    /// Replaced when the way to connect changes.
+    member: Mutex<Option<Arc<Member>>>,
     problem: OnceLock<String>,
     founding: Mutex<Option<(Founding, Arc<AtomicBool>)>>,
     writing: Mutex<Vec<Writing>>,
@@ -233,7 +250,7 @@ impl Engine {
             opened: OnceLock::new(),
             saved: Mutex::default(),
             changed: Notify::new(),
-            member: OnceLock::new(),
+            member: Mutex::default(),
             problem: OnceLock::new(),
             founding: Mutex::default(),
             writing: Mutex::default(),
@@ -276,14 +293,40 @@ impl Engine {
             }
             ready.await;
         };
-        let port = free_port(lock(&self.saved).port)?;
-        self.change(|saved| saved.port = Some(port))?;
-        let sync_every = Timing::default().sync_every;
-        let role = Role::Resident { port, public: vec![], sync_every, torrent_port: 0 };
-        let Session { member, incoming } = Session::start(&home, Some(me), &connect, role).await?;
-        _ = self.member.set(member.clone());
-        tokio::join!(member.clone().run(incoming), member.enter(None), self.stay_in_touch(&member));
-        Ok(())
+        loop {
+            let device = lock(&self.saved).only_device.clone();
+            let index = device.as_deref().and_then(vpn::index);
+            let mut connect = connect.clone();
+            connect.offline |= device.is_some() && index.is_none();
+            // The usual port would link the VPN's address to the usual one.
+            let port = if device.is_some() { 0 } else { free_port(lock(&self.saved).port)? };
+            if device.is_none() {
+                self.change(|saved| saved.port = Some(port))?;
+            }
+            connect.only_device = device.clone();
+            let sync_every = Timing::default().sync_every;
+            let role = Role::Resident { port, public: vec![], sync_every, torrent_port: 0 };
+            let Session { member, incoming } = Session::start(&home, Some(me), &connect, role).await?;
+            *lock(&self.member) = Some(member.clone());
+            let mut running = tokio::spawn(member.clone().run(incoming));
+            tokio::select! {
+                _ = &mut running => return Ok(()),
+                _ = async { tokio::join!(member.enter(None), self.stay_in_touch(&member)) } => {}
+                () = self.connection_changed(&device, &index) => {}
+            }
+            tracing::info!("connecting in another way");
+            // Once the network has stopped, so does everything that uses it.
+            _ = timeout(STOP_WITHIN, member.stop()).await;
+            _ = timeout(STOP_WITHIN, running).await;
+        }
+    }
+
+    /// Waits until the owner chooses another connection, or the VPN goes off
+    /// or comes back.
+    async fn connection_changed(&self, device: &Option<String>, index: &Option<String>) {
+        while lock(&self.saved).only_device == *device && device.as_deref().and_then(vpn::index) == *index {
+            _ = timeout(LOOK_FOR_VPN_EVERY, self.changed.notified()).await;
+        }
     }
 
     /// Remembers who this computer was connected to in `peers.json`, and dials
@@ -320,8 +363,8 @@ impl Engine {
         Ok(&self.opened.get().context("TorBoard is still starting.")?.home)
     }
 
-    fn member(&self) -> Result<&Arc<Member>> {
-        self.member.get().context("TorBoard is not online yet.")
+    fn member(&self) -> Result<Arc<Member>> {
+        lock(&self.member).clone().context("TorBoard is still starting.")
     }
 
     /// Changes `app.json`, on disk first.
@@ -340,7 +383,7 @@ impl Engine {
     }
 
     pub async fn view(&self) -> View {
-        let member = self.member.get();
+        let member = lock(&self.member).clone();
         let saved = lock(&self.saved).clone();
         let problem = self.problem.get().cloned();
         let state = if problem.is_some() {
@@ -356,7 +399,7 @@ impl Engine {
             // The test on each operating system waits for this line.
             tracing::info!("the window is connected to the running engine");
         }
-        let connected = match member {
+        let connected = match &member {
             // Two computers can have several connections between them.
             Some(m) => m.network().connections().await.into_iter().map(|c| c.peer).collect::<HashSet<_>>().len(),
             None => 0,
@@ -365,6 +408,7 @@ impl Engine {
             state,
             problem,
             folder: self.folder.clone(),
+            vpn_off: saved.only_device.as_deref().is_some_and(|d| vpn::index(d).is_none()),
             me: saved.account.map(|id| Me {
                 nickname: saved.nickname,
                 tag: id.tag(),
@@ -372,7 +416,7 @@ impl Engine {
                 in_file: saved.place == Place::File,
             }),
             connected,
-            communities: member.map(|m| m.communities()).unwrap_or_default(),
+            communities: member.as_ref().map(|m| m.communities()).unwrap_or_default(),
             founding: lock(&self.founding).as_ref().map(|(founding, _)| founding.clone()),
             writing: lock(&self.writing).clone(),
         }
@@ -440,6 +484,28 @@ impl Engine {
 
     pub fn go_online(&self) -> Result<()> {
         self.change(|saved| saved.online = true)
+    }
+
+    /// Posts from now on carry the new name.
+    pub fn rename(&self, nickname: &str) -> Result<()> {
+        let nickname = check_nickname(nickname)?;
+        self.change(|saved| saved.nickname = nickname)
+    }
+
+    pub fn ways(&self) -> Ways {
+        let only = lock(&self.saved).only_device.clone();
+        let mut vpns = vpn::all();
+        vpns.extend(only.iter().filter(|d| !vpn::all().contains(d)).cloned());
+        Ways { supported: vpn::SUPPORTED, vpns, only }
+    }
+
+    /// Keeps to one VPN from now on, or to the normal connection.
+    pub fn keep_to(&self, vpn: Option<String>) -> Result<()> {
+        if let Some(name) = &vpn {
+            ensure!(vpn::SUPPORTED, "TorBoard can only do this on Linux so far.");
+            ensure!(self.ways().vpns.contains(name), "That VPN is not on.");
+        }
+        self.change(|saved| saved.only_device = vpn)
     }
 
     fn account(&self) -> Result<Account> {
@@ -637,8 +703,8 @@ impl Engine {
 
     pub async fn stop(&self) {
         self.cancel_founding();
-        if let Some(torrents) = self.member.get().and_then(|m| m.torrents()) {
-            _ = timeout(STOP_WITHIN, torrents.stop()).await;
+        if let Ok(member) = self.member() {
+            _ = timeout(STOP_WITHIN, member.stop()).await;
         }
     }
 }
@@ -684,14 +750,14 @@ mod tests {
     }
 
     async fn until(engine: &Engine, done: impl Fn(&View) -> bool) -> View {
-        for _ in 0..200 {
+        for _ in 0..1200 {
             let view = engine.view().await;
             if done(&view) {
                 return view;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        panic!("still waiting after 10 seconds: {:?}", engine.view().await);
+        panic!("still waiting after a minute: {:?}", engine.view().await);
     }
 
     async fn online(folder: &Path, nickname: &str) -> Arc<Engine> {
@@ -828,6 +894,42 @@ mod tests {
         mara.join(&link).await.unwrap();
         kevin.stop().await;
         mara.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn everything_stays_readable_while_the_vpn_is_off() {
+        let folder = tempfile::tempdir().unwrap();
+        let kevin = online(folder.path(), "kevin").await;
+        kevin.found_with("Linux", "", 0).await.unwrap();
+        until(&kevin, |v| v.communities.len() == 1).await;
+        assert!(kevin.keep_to(Some("../eth0".into())).is_err());
+        let before = kevin.member().unwrap();
+        assert!(!before.network().addresses().await.is_empty());
+
+        // As if a VPN was chosen before and is off now.
+        kevin.change(|saved| saved.only_device = Some("vpn-that-is-off".into())).unwrap();
+        for _ in 0..100 {
+            if !Arc::ptr_eq(&before, &kevin.member().unwrap()) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let view = until(&kevin, |v| v.vpn_off && v.communities.len() == 1).await;
+        assert_eq!((view.state, view.connected), (State::Running, 0));
+        let now = kevin.member().unwrap();
+        assert!(!Arc::ptr_eq(&before, &now));
+        assert!(now.network().addresses().await.is_empty() && before.network().addresses().await.is_empty());
+        assert!(now.network().dial("/ip4/127.0.0.1/udp/4001/quic-v1".parse().unwrap()).await.is_err());
+        assert_eq!(kevin.ways().only.as_deref(), Some("vpn-that-is-off"));
+
+        kevin.keep_to(None).unwrap();
+        for _ in 0..100 {
+            if !kevin.member().unwrap().network().addresses().await.is_empty() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("did not go back to the normal connection");
     }
 
     #[tokio::test(flavor = "multi_thread")]

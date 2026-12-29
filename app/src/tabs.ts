@@ -2,7 +2,7 @@ import { computed, ref } from "vue";
 
 /** What a tab shows: Home, another page, a community, one of its main topics, or one post. */
 export interface Place {
-  page?: "map" | "activity";
+  page?: "map" | "activity" | "settings";
   community?: string;
   mainTopic?: string;
   post?: { id: string; title: string };

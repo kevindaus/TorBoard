@@ -236,6 +236,14 @@ impl Member {
         Ok(self.joined(community).context("not a member")?.with(|r| look(r)))
     }
 
+    /// Goes offline for good. What is stored can still be read.
+    pub async fn stop(&self) {
+        self.network.stop().await;
+        if let Some(torrents) = &self.torrents {
+            torrents.stop().await;
+        }
+    }
+
     /// Runs until the network stops.
     pub async fn run(self: Arc<Self>, mut incoming: mpsc::Receiver<Incoming>) {
         let member = self.clone();

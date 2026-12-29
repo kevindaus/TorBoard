@@ -233,6 +233,11 @@ impl Driver {
         loop {
             tokio::select! {
                 command = self.commands.recv() => match command {
+                    Some(Command::Stop(done)) => {
+                        drop(self);
+                        _ = done.send(());
+                        return;
+                    }
                     Some(command) => self.command(command),
                     None => return,
                 },
@@ -259,6 +264,7 @@ impl Driver {
 
     fn command(&mut self, command: Command) {
         match command {
+            Command::Stop(_) => unreachable!("handled by the loop"),
             Command::Dial(address, reply) => {
                 let options = DialOpts::from(address);
                 let id = options.connection_id();

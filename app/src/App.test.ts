@@ -2,12 +2,13 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import { afterEach, expect, test } from "vitest";
 import App from "./App.vue";
-import type { Activity, Card, CommunityMap, Community, Entry, View } from "./engine";
+import type { Activity, Card, CommunityMap, Community, Entry, View, Ways } from "./engine";
 
 const running: View = {
   state: "running",
   problem: null,
   folder: "/data",
+  vpn_off: false,
   me: { nickname: "kevin", tag: "7f3a-9c2e-11d0-4b7c", backed_up: true, in_file: false },
   connected: 1,
   communities: [],
@@ -31,7 +32,8 @@ type Answers = Record<string, (args: any) => unknown>;
 /** Mounts the app on a pretend engine. `answers` can change `view` as they go. */
 async function show(change: Partial<View>, answers: (view: View) => Answers = () => ({})) {
   const view = { ...running, ...change };
-  const nothing = { main_topics: () => [], posts: () => ({ cards: [], total: 0, hidden: 0 }) };
+  const ways: Ways = { supported: true, vpns: [], only: null };
+  const nothing = { ways: () => ways, main_topics: () => [], posts: () => ({ cards: [], total: 0, hidden: 0 }) };
   const known: Answers = { ...nothing, ...answers(view) };
   mockIPC((command, args) => (command === "view" ? { ...view } : known[command]!(args)));
   app = mount(App);
@@ -228,6 +230,25 @@ test("shows activity, and pauses a community", async () => {
   await press("Pause");
   expect(text()).toContain("Paused. Not downloading or sharing.");
   expect(app.get("main .button").text()).toBe("Resume");
+});
+
+test("changes the nickname and keeps to a VPN", async () => {
+  const ways: Ways = { supported: true, vpns: ["wg0"], only: null };
+  const app = await show({}, (view) => ({
+    ways: () => ({ ...ways }),
+    rename: ({ nickname }) => void (view.me = { ...view.me!, nickname }),
+    keep_to: ({ vpn }) => void ((ways.only = vpn), (view.vpn_off = true)),
+  }));
+  await app.get("[aria-label=Settings]").trigger("click");
+  await flushPromises();
+  await app.get("#rename").setValue("kev");
+  await app.get(".settings form").trigger("submit");
+  await flushPromises();
+  expect(app.get("aside footer").text()).toContain("kev");
+  await app.findAll(".choice")[1]!.trigger("click");
+  await flushPromises();
+  expect(app.findAll(".choice")[1]!.attributes("aria-pressed")).toBe("true");
+  expect(app.get("aside [role=status]").text()).toBe("Offline: your VPN is off");
 });
 
 const words = "one two three four five six seven eight nine ten eleven twelve".split(" ");

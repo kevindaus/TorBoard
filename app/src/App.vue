@@ -11,6 +11,7 @@ import MainTopics from "./MainTopics.vue";
 import MapPage from "./MapPage.vue";
 import PostList from "./PostList.vue";
 import PostThread from "./PostThread.vue";
+import SettingsPage from "./SettingsPage.vue";
 import SignUp from "./SignUp.vue";
 import { useTabs, type Place } from "./tabs";
 import { count, initials, tileColor } from "./text";
@@ -21,6 +22,7 @@ const view = ref<View>({
   state: "starting",
   problem: null,
   folder: "",
+  vpn_off: false,
   me: null,
   connected: 0,
   communities: [],
@@ -47,10 +49,11 @@ const network = computed(() => {
   const { state, connected } = view.value;
   if (state === "failed") return "Not running";
   if (state !== "running") return "Starting…";
+  if (view.value.vpn_off) return "Offline: your VPN is off";
   return connected ? `Connected to ${count(connected, "computer")}` : "Looking for others";
 });
 
-const PAGES = { map: "Explore communities", activity: "Activity" };
+const PAGES = { map: "Explore communities", activity: "Activity", settings: "Settings" };
 const name = (place: Place) =>
   place.page ? PAGES[place.page] : (place.post?.title ?? place.mainTopic ?? find(place.community)?.name ?? "Home");
 
@@ -182,14 +185,29 @@ onUnmounted(() => {
       </div>
       <footer>
         <button class="net" title="See what TorBoard is doing" @click="go({ page: 'activity' })">
-          <span role="status"><span class="dot" :class="view.state" />{{ network }}</span>
+          <span role="status"><span class="dot" :class="view.vpn_off ? 'starting' : view.state" />{{ network }}</span>
         </button>
         <p v-if="view.me" class="who">
           <Avatar :tag="view.me.tag" />
-          <span
+          <span class="grow"
             ><strong>{{ view.me.nickname || "Your account" }}</strong
             ><span class="mono">{{ view.me.tag }}</span></span
           >
+          <button class="gear" aria-label="Settings" title="Settings" @click="go({ page: 'settings' })">
+            <svg
+              width="19"
+              height="19"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              aria-hidden="true"
+            >
+              <path d="M3 7h9M18 7h3M3 17h3M12 17h9" />
+              <circle cx="15" cy="7" r="3" />
+              <circle cx="9" cy="17" r="3" />
+            </svg>
+          </button>
         </p>
       </footer>
     </aside>
@@ -251,6 +269,13 @@ onUnmounted(() => {
           @changed="refresh"
         />
         <ActivityPage v-else-if="here.page === 'activity'" :communities="communities" @changed="refresh" />
+        <SettingsPage
+          v-else-if="here.page === 'settings' && view.me"
+          :me="view.me"
+          :folder="view.folder"
+          @changed="refresh"
+          @backup="dialog = 'backup'"
+        />
         <PostThread
           v-else-if="open && here.post"
           :key="`${current.key} ${here.post.id}`"
