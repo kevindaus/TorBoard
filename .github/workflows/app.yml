@@ -59,7 +59,10 @@ jobs:
         run: |
           case "$RUNNER_OS" in
             Linux) xvfb-run -a tests/app.sh target/release/torboard-app ;;
-            macOS) tests/app.sh target/release/bundle/macos/TorBoard.app/Contents/MacOS/torboard-app screencapture -x window.png ;;
+            macOS)
+              hdiutil attach -nobrowse -readonly -mountpoint /tmp/torboard target/release/bundle/dmg/*.dmg
+              tests/app.sh /tmp/torboard/TorBoard.app/Contents/MacOS/torboard-app screencapture -x window.png
+              ;;
             Windows) tests/app.sh target/release/torboard-app.exe ;;
           esac
       - uses: actions/upload-artifact@v7

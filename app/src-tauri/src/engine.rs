@@ -3,6 +3,7 @@
 use anyhow::{Context, Result};
 use serde::Serialize;
 use std::{
+    collections::HashSet,
     fs::{File, TryLockError},
     path::PathBuf,
     sync::{Arc, OnceLock},
@@ -88,11 +89,9 @@ impl Engine {
             tracing::info!("the window is connected to the running engine");
         }
         let account = Home::open(&self.folder).ok().and_then(|home| my_id(&home).ok().flatten());
-        Status::Running {
-            connected: member.network().connections().await.len(),
-            account: account.map(|id| id.tag()),
-            folder: self.folder.clone(),
-        }
+        // Two computers can have several connections between them.
+        let peers: HashSet<_> = member.network().connections().await.into_iter().map(|c| c.peer).collect();
+        Status::Running { connected: peers.len(), account: account.map(|id| id.tag()), folder: self.folder.clone() }
     }
 
     pub fn communities(&self) -> Vec<Summary> {
