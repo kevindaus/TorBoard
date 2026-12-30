@@ -10,7 +10,6 @@ const running: View = {
   folder: "/data",
   usual_folder: true,
   can_move: true,
-  folder_missing: false,
   vpn_off: false,
   toured: true,
   me: { account: "k", nickname: "kevin", tag: "7f3a-9c2e-11d0-4b7c", backed_up: true, in_file: false },
@@ -772,11 +771,23 @@ test("moves the data to another folder after asking", async () => {
   expect(app.text()).toContain("Starting again");
 });
 
+test("explains a slow start in a chosen folder", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const app = await show({ state: "starting", folder: "/Users/kim/Documents/TorBoard", usual_folder: false, me: null });
+  expect(app.text()).not.toContain("Your computer may be asking");
+  vi.advanceTimersByTime(4000);
+  vi.useRealTimers();
+  await flushPromises();
+  expect(app.text()).toContain("Your computer may be asking");
+  expect(app.text()).toContain("/Users/kim/Documents/TorBoard");
+  expect(app.text()).toContain("Choose another folder");
+});
+
 test("says when the data folder is gone, and can use another", async () => {
   const moved: unknown[] = [];
   const problem = "Your data is in /media/usb/TorBoard, and that folder is not there now.";
   const app = await show(
-    { state: "failed", problem, folder: "/media/usb/TorBoard", usual_folder: false, folder_missing: true, me: null },
+    { state: "failed", problem, folder: "/media/usb/TorBoard", usual_folder: false, me: null },
     () => ({
       pick_data_folder: ({ usual }) => usual && { picked: null, folder: "/data", filled: false, synced: null },
       change_data_folder: (what) => void moved.push(what),

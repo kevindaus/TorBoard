@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- What macOS adds to its question when the owner keeps the data in one of these places. -->
+<plist version="1.0">
+<dict>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>TorBoard needs this to open the folder you chose for its data.</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>TorBoard needs this to open the folder you chose for its data.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>TorBoard needs this to open the folder you chose for its data.</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>TorBoard needs this to open the folder you chose for its data.</string>
+	<key>NSNetworkVolumesUsageDescription</key>
+	<string>TorBoard needs this to open the folder you chose for its data.</string>
+</dict>
+</plist>

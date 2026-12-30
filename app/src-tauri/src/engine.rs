@@ -174,8 +174,6 @@ pub struct View {
     pub usual_folder: bool,
     /// Whether the owner can change it in the app.
     pub can_move: bool,
-    /// The folder the owner chose is gone, perhaps with the drive it is on.
-    pub folder_missing: bool,
     pub me: Option<Me>,
     /// The VPN that TorBoard keeps to is off.
     pub vpn_off: bool,
@@ -335,12 +333,8 @@ impl Engine {
     }
 
     async fn serve(self: &Arc<Self>, connect: Connect) -> Result<()> {
-        ensure!(
-            !self.place.missing(),
-            "Your data is in {}, and that folder is not there now. If it is on another drive, connect the drive and \
-             open TorBoard again.",
-            self.folder.display()
-        );
+        let place = self.place.clone();
+        tokio::task::spawn_blocking(move || place.check()).await??;
         let home = Home::open(&self.folder).with_context(|| format!("Cannot use {}", self.folder.display()))?;
         let lock_file = only_one(&home)?;
         let mut saved = match fs::read(self.folder.join("app.json")) {
@@ -545,7 +539,6 @@ impl Engine {
             folder: self.folder.clone(),
             usual_folder: self.place.is_usual(),
             can_move: self.place.can_change(),
-            folder_missing: self.opened.get().is_none() && self.place.missing(),
             toured: saved.toured,
             vpn_off: saved.only_device.as_deref().is_some_and(|d| vpn::index(d).is_none()),
             me: saved.account.map(|id| Me {

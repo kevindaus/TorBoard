@@ -6,7 +6,7 @@ import { useTask } from "./task";
 const { missing = false } = defineProps<{
   /** Whether this is the usual folder. */
   usual: boolean;
-  /** The folder is not there, so there is nothing to move. */
+  /** The folder cannot be opened, so there is nothing to move. */
   missing?: boolean;
 }>();
 const { busy, problem, run } = useTask();
@@ -50,7 +50,7 @@ const change = (agreed: Choice) =>
       <template v-if="!missing">What you have now stays in the old folder.</template>
     </p>
     <p v-else-if="missing" class="muted">
-      TorBoard starts there without your account. To get your data back instead, connect the drive it is on.
+      TorBoard starts there without your account. Your data stays in the folder it is in now.
     </p>
     <p v-else class="muted">
       TorBoard copies everything there, checks the copy and starts again. Then it deletes the old one. You are offline

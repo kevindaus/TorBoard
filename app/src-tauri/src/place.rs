@@ -4,7 +4,7 @@
 //! data is copied there and compared first. The old copy is deleted only after
 //! the app has started from the new one.
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File},
@@ -121,10 +121,28 @@ impl Place {
         self.usual.as_ref().is_none_or(|usual| *usual == self.folder)
     }
 
-    /// The chosen folder is gone, perhaps with the drive it is on. Starting
-    /// there anyway would look as if everything was lost.
-    pub fn missing(&self) -> bool {
-        !self.is_usual() && !self.folder.join(MARK).exists()
+    /// Whether a chosen folder can be used now. It may be gone with the drive it
+    /// is on, and starting there anyway would look as if everything was lost.
+    /// This can take as long as the owner needs to answer the system's question
+    /// whether TorBoard may use the folder.
+    pub fn check(&self) -> Result<()> {
+        if self.is_usual() {
+            return Ok(());
+        }
+        let folder = self.folder.display();
+        let Err(error) = File::open(self.folder.join(MARK)) else { return Ok(()) };
+        match error.kind() {
+            ErrorKind::NotFound => bail!(
+                "Your data is in {folder}, and that folder is not there now. If it is on another drive, connect the \
+                 drive and open TorBoard again."
+            ),
+            ErrorKind::PermissionDenied if cfg!(target_os = "macos") => bail!(
+                "Your data is in {folder}, and your Mac does not let TorBoard use that folder. Allow it in System \
+                 Settings, under Privacy & Security, Files & Folders. Then open TorBoard again."
+            ),
+            ErrorKind::PermissionDenied => bail!("Your data is in {folder}, and TorBoard may not open that folder."),
+            _ => Err(error).with_context(|| format!("Cannot use {folder}")),
+        }
     }
 
     /// What picking this folder would mean, or the usual one if none is given.
@@ -353,7 +371,7 @@ mod tests {
 
         let place = Place::find(usual.clone()).unwrap();
         assert_eq!(place.folder, choice.folder);
-        assert!(!place.missing());
+        place.check().unwrap();
         place.clear_old().unwrap();
         assert!(!usual.join("app.json").exists() && !usual.join("communities").exists());
         assert!(usual.join("browser file").exists());
@@ -383,20 +401,20 @@ mod tests {
         some_data(&usual);
         fs::create_dir(&drive).unwrap();
         let place = Place::find(usual.clone()).unwrap();
-        assert!(!place.missing());
+        place.check().unwrap();
         place.copy(&drive).unwrap();
         place.switch(&drive).unwrap();
         fs::rename(&drive, all.path().join("away")).unwrap();
-        assert!(Place::find(usual.clone()).unwrap().missing());
+        assert!(Place::find(usual.clone()).unwrap().check().is_err());
         fs::create_dir(&drive).unwrap();
         let place = Place::find(usual.clone()).unwrap();
-        assert!(place.missing(), "an empty folder in its place is not enough");
+        assert!(place.check().is_err(), "an empty folder in its place is not enough");
 
         // Found again under another name.
         let choice = place.consider(Some(&all.path().join("away"))).unwrap();
         assert!(choice.filled);
         place.adopt(&choice.folder).unwrap();
-        assert!(!Place::find(usual).unwrap().missing());
+        Place::find(usual).unwrap().check().unwrap();
     }
 
     #[test]

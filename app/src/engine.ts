@@ -167,8 +167,6 @@ export interface View {
   usual_folder: boolean;
   /** Whether the owner can change it in the app. */
   can_move: boolean;
-  /** The folder the owner chose is gone, perhaps with the drive it is on. */
-  folder_missing: boolean;
   /** The VPN that TorBoard keeps to is off. */
   vpn_off: boolean;
   /** The tutorial was finished or skipped. */
