@@ -1695,7 +1695,10 @@ mod tests {
         kevin.stop().await;
         drop(kevin);
         let place = find();
-        assert!(place.changed && place.folder.starts_with(fs::canonicalize(drive.path()).unwrap()));
+        assert!(place.changed);
+        // Windows has two ways to write the same path.
+        let full = |path: &Path| fs::canonicalize(path).unwrap();
+        assert_eq!(full(&place.folder), full(drive.path()).join("TorBoard"));
 
         let kevin = run(place);
         let view = until(&kevin, |v| v.state == State::Running && !v.communities.is_empty()).await;
