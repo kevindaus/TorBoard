@@ -118,6 +118,22 @@ export interface Person {
   total: number;
 }
 
+export interface Found {
+  posts: {
+    community: string;
+    /** The post, or the one this reply is under. */
+    post: string;
+    message: string;
+    title: string;
+    reply: boolean;
+    nickname: string;
+    time: string;
+    excerpt: [before: string, found: string, after: string];
+  }[];
+  people: { account: string; tag: string; nickname: string }[];
+  main_topics: { community: string; name: string }[];
+}
+
 /** A block list that a member published. */
 export interface List {
   community: string;
@@ -273,6 +289,7 @@ export const followMainTopic = (community: string, name: string, follow: boolean
 /** Without a post, everything. */
 export const markRead = (post: string | null) => invoke("mark_read", { post });
 export const notify = (on: boolean) => invoke("notify", { on });
+export const search = (query: string, limit: number) => invoke<Found>("search", { query, limit });
 export const getBlocks = () => invoke<Blocks>("blocks");
 /** Hides an account from the owner only, in every community. */
 export const block = (account: string, blocked: boolean) => invoke("block", { account, blocked });

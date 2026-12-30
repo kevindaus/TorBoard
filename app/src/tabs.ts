@@ -5,7 +5,8 @@ export interface Place {
   page?: "map" | "activity" | "settings" | "blocks";
   community?: string;
   mainTopic?: string;
-  post?: { id: string; title: string };
+  /** With `at`, scrolled to that reply. */
+  post?: { id: string; title: string; at?: string };
   person?: { account: string; nickname: string };
   /** Writing a new post here. */
   compose?: boolean;
@@ -31,6 +32,7 @@ const same = (a: Place, b: Place) =>
   a.community === b.community &&
   a.mainTopic === b.mainTopic &&
   a.post?.id === b.post?.id &&
+  a.post?.at === b.post?.at &&
   a.person?.account === b.person?.account &&
   a.compose === b.compose;
 

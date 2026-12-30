@@ -26,6 +26,7 @@ import NewPost from "./NewPost.vue";
 import PersonPage from "./PersonPage.vue";
 import PostList from "./PostList.vue";
 import PostThread from "./PostThread.vue";
+import SearchBox from "./SearchBox.vue";
 import SettingsPage from "./SettingsPage.vue";
 import SignUp from "./SignUp.vue";
 import { useTabs, type Place } from "./tabs";
@@ -50,7 +51,7 @@ const view = ref<View>({
   notifications: true,
 });
 const communities = computed(() => view.value.communities);
-const dialog = ref<"add" | "backup" | "invite" | "tour" | "main topic">();
+const dialog = ref<"add" | "backup" | "invite" | "tour" | "main topic" | "search">();
 const { tabs, at, current, add, go, back, forward, close, press } = useTabs();
 const here = computed(() => current.value.here);
 const sort = ref<Sort>("latest_reply");
@@ -76,6 +77,14 @@ function onKey(event: KeyboardEvent) {
   if (event.key.toLowerCase() === "p" && (mac ? event.metaKey : event.ctrlKey) && !event.shiftKey && !event.altKey) {
     // Other pages have nothing worth printing.
     if (here.value.post) print().catch(() => {});
+    event.preventDefault();
+  } else if (
+    event.key.toLowerCase() === "k" &&
+    (mac ? event.metaKey : event.ctrlKey) &&
+    !event.shiftKey &&
+    !event.altKey
+  ) {
+    if (view.value.state === "running") dialog.value = "search";
     event.preventDefault();
   } else if (press(event, mac)) event.preventDefault();
 }
@@ -265,6 +274,9 @@ onUnmounted(() => {
 
     <aside>
       <h2>{{ open?.name ?? "TorBoard" }}</h2>
+      <button v-if="view.state === 'running'" class="search-button" @click="dialog = 'search'">
+        <span>Search</span><kbd>{{ shortcut("K") }}</kbd>
+      </button>
       <div class="about">
         <p class="muted">{{ open ? open.description : "A forum with no server." }}</p>
         <MainTopics
@@ -415,6 +427,7 @@ onUnmounted(() => {
           :key="`${current.key} ${here.post.id}`"
           :community="open"
           :post="here.post.id"
+          :at="here.post.at"
           :fresh="view.news.some((n) => n.post === here.post?.id)"
           :writing="pending"
           @changed="refresh"
@@ -474,6 +487,14 @@ onUnmounted(() => {
     </div>
 
     <Tour v-if="dialog === 'tour'" :shortcut="shortcut" @done="toured" />
+    <SearchBox
+      v-if="dialog === 'search'"
+      :communities="communities"
+      :community="open"
+      @close="dialog = undefined"
+      @go="go"
+      @add="add"
+    />
     <Dialog v-if="dialog === 'add'" title="Join or create a community" @close="dialog = undefined">
       <AddCommunity @joined="joined" @creating="creating" />
     </Dialog>

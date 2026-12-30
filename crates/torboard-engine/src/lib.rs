@@ -7,6 +7,7 @@ pub mod member;
 pub mod news;
 pub mod reading;
 pub mod replica;
+pub mod search;
 pub mod segment;
 pub mod session;
 pub mod sync;

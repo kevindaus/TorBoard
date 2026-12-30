@@ -19,6 +19,7 @@ use torboard_engine::{
     Connect,
     news::News,
     reading::{MainTopic, Person, Posts, Query, Whole},
+    search::Found,
 };
 
 /// More than this at once become a single one.
@@ -185,6 +186,11 @@ fn tell(app: &tauri::AppHandle, news: &[News]) {
 }
 
 #[tauri::command]
+async fn search(app: App<'_>, query: String, limit: usize) -> Result<Found, Problem> {
+    wait(app, move |e| Ok(e.search(&query, limit)?)).await
+}
+
+#[tauri::command]
 async fn introduce(app: App<'_>, text: String) -> Result<(), Problem> {
     Ok(app.introduce(&text)?)
 }
@@ -299,6 +305,7 @@ fn main() {
             whole,
             person,
             introduce,
+            search,
             follow_post,
             follow_main_topic,
             follows_post,

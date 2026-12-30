@@ -30,6 +30,7 @@ use torboard_engine::{
     news::{Following, News},
     reading::{List, MainTopic, Person, Posts, Query, Whole},
     replica::Settings,
+    search::{Found, Words},
     session::my_id,
 };
 use torboard_net::{Address, Connection};
@@ -809,6 +810,13 @@ impl Engine {
         }
     }
 
+    /// Looks through everything on this computer.
+    pub fn search(&self, query: &str, limit: usize) -> Result<Found> {
+        let (member, words) = (self.member()?, Words::new(query));
+        let search = |found: Found, id| Ok(found.and(member.read(&id, |r| r.search(&words))?, limit));
+        member.communities().into_iter().map(|c| c.id).try_fold(Found::default(), search)
+    }
+
     pub fn blocks(&self) -> Result<Blocks> {
         let member = self.member()?;
         let mut accounts: BTreeMap<AccountId, Blocked> = BTreeMap::new();
@@ -1211,6 +1219,13 @@ mod tests {
         let entries = kevin.whole(id, card.id).unwrap().entries;
         assert_eq!(entries.iter().map(|e| e.received).collect::<Vec<_>>(), [Some(1), None]);
 
+        let found = kevin.search("MARA", 5).unwrap();
+        assert_eq!((found.people[0].nickname.as_str(), found.posts.len()), ("mara", 0));
+        let found = kevin.search("h", 5).unwrap().posts;
+        assert_eq!(found.iter().map(|h| h.reply).collect::<Vec<_>>(), [false, true], "the title counts more");
+        assert_eq!(kevin.search("hi kevin", 5).unwrap().posts[0].message, entries[1].id);
+        assert_eq!(kevin.search(" ", 5).unwrap(), Found::default());
+
         let (post, to) = (card.id, entries[1].id);
         let theirs = Draft::Edit { post, to, text: "Mine".into() };
         assert!(kevin.write(id, theirs).is_err(), "somebody else wrote it");
@@ -1337,6 +1352,8 @@ mod tests {
         let mut names: Vec<_> = kevin.main_topics(id).unwrap().into_iter().map(|t| t.name).collect();
         names.sort();
         assert_eq!(names, ["Distros", "Kernel"]);
+        let first = names[0].to_uppercase();
+        assert_eq!(kevin.search(&first, 5).unwrap().main_topics[0].name, names[0]);
         assert_eq!(kevin.view().await.communities[0].records, 3);
         assert_eq!(fs::read_to_string(folder.path().join("writing.json")).unwrap(), "[]");
         kevin.stop().await;

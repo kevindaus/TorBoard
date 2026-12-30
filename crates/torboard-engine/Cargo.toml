@@ -20,6 +20,7 @@ torboard-net.workspace = true
 torboard-store.workspace = true
 torboard-torrent.workspace = true
 tracing.workspace = true
+unicode-normalization = "0.1.26"
 
 [dev-dependencies]
 tempfile = "3.27.0"

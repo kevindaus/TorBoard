@@ -420,6 +420,47 @@ test("shows news, follows a main topic, and marks what was opened as read", asyn
   expect(app.get("[aria-pressed]").text()).toBe("Following");
 });
 
+test("searches with the keyboard and opens what was found", async () => {
+  const asked: string[] = [];
+  const app = await show({ communities: [linux] }, () => ({
+    main_topics: () => [],
+    whole: () => ({ title: "Post a", main_topic: null, entries: [entry("a"), entry("b")] }),
+    follows_post: () => false,
+    search: ({ query }) => {
+      asked.push(query);
+      const hit = {
+        community: linux.id,
+        post: "a",
+        message: "b",
+        title: "Post a",
+        reply: true,
+        nickname: "mara",
+        time,
+      };
+      return {
+        posts: [{ ...hit, excerpt: ["Try ", "Debian", " first"] }],
+        people: [{ account: "m", tag: author.tag, nickname: "mara" }],
+        main_topics: [],
+      };
+    },
+  }));
+  window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true }));
+  await flushPromises();
+  expect(app.findAll("[role=option]").map((o) => o.get("strong").text())).toContain("Linux");
+  const input = app.get("dialog input");
+  await input.setValue("d");
+  await input.setValue("debian");
+  await vi.waitFor(() => expect(asked).toEqual(["debian"]));
+  await flushPromises();
+  expect(app.findAll("[role=option]").map((o) => o.get(".kind").text())).toEqual(["Person", "Reply"]);
+  expect(app.get("mark").text()).toBe("Debian");
+  await input.trigger("keydown", { key: "ArrowDown" });
+  await input.trigger("keydown", { key: "Enter" });
+  await flushPromises();
+  expect(app.find("dialog").exists()).toBe(false);
+  expect(app.get(".message.found").text()).toContain("Text b");
+});
+
 test("prints a thread, and nothing else", async () => {
   let printed = 0;
   const app = await show({ communities: [linux] }, () => ({

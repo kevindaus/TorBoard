@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
+import { nextTick, onMounted, onUnmounted, reactive, ref, useTemplateRef, watch } from "vue";
 import AuthorLine from "./AuthorLine.vue";
 import Avatar from "./Avatar.vue";
 import Dialog from "./Dialog.vue";
@@ -23,11 +23,12 @@ import { useTask } from "./task";
 import { count } from "./text";
 import WritingCard from "./WritingCard.vue";
 
-const { community, post, fresh } = defineProps<{
+const { community, post, fresh, at } = defineProps<{
   community: Community;
   post: string;
   writing: Writing[];
   fresh: boolean;
+  at?: string;
 }>();
 const emit = defineEmits<{ go: [place: Place]; ready: []; changed: [] }>();
 /** The reply that the reader is answering. */
@@ -51,6 +52,14 @@ const { data, problem } = useLatest(() => {
   return getWhole(community.id, post);
 });
 watch(data, () => nextTick(() => emit("ready")), { once: true });
+/** Shows the reply that a search found. */
+const articles = useTemplateRef("articles");
+watch([() => !!data.value, () => at], async () => {
+  if (!at || !data.value) return;
+  revealed.add(at);
+  await nextTick();
+  articles.value?.find((a) => a.id === at)?.scrollIntoView?.({ block: "center" });
+});
 
 const ask = () => {
   void community.records;
@@ -121,7 +130,13 @@ const why = (entry: Entry) => entry.hidden ?? (entry.withdrawn ? "Taken back by 
             {{ revealed.has(entry.id) ? "Hide again" : "Show" }}
           </button>
         </p>
-        <article v-if="!why(entry) || revealed.has(entry.id)" class="message">
+        <article
+          v-if="!why(entry) || revealed.has(entry.id)"
+          :id="entry.id"
+          ref="articles"
+          class="message"
+          :class="{ found: entry.id === at }"
+        >
           <Avatar :tag="entry.author.tag" />
           <div>
             <div class="by">
