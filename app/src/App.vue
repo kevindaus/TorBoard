@@ -20,6 +20,7 @@ import {
 import Invite from "./Invite.vue";
 import HomeNews from "./HomeNews.vue";
 import MainTopics from "./MainTopics.vue";
+import ChangeFolder from "./ChangeFolder.vue";
 import CloseChoice from "./CloseChoice.vue";
 import MapPage from "./MapPage.vue";
 import NewMainTopic from "./NewMainTopic.vue";
@@ -41,6 +42,8 @@ const view = ref<View>({
   state: "starting",
   problem: null,
   folder: "",
+  usual_folder: true,
+  can_move: false,
   vpn_off: false,
   toured: true,
   me: null,
@@ -91,6 +94,12 @@ function onKey(event: KeyboardEvent) {
     event.preventDefault();
   } else if (press(event, mac)) event.preventDefault();
 }
+
+/** The owner chose where the data is, so opening it can need their help. */
+const elsewhere = computed(() => view.value.can_move && !view.value.usual_folder);
+const slow = ref(false);
+const slowTimer = setTimeout(() => (slow.value = true), 3000);
+onUnmounted(() => clearTimeout(slowTimer));
 
 const network = computed(() => {
   const { state, connected } = view.value;
@@ -210,7 +219,14 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <SignUp v-if="view.state === 'signing_up'" :me="view.me" @changed="refresh" />
+  <SignUp
+    v-if="view.state === 'signing_up'"
+    :me="view.me"
+    :folder="view.folder"
+    :usual="view.usual_folder"
+    :can-move="view.can_move"
+    @changed="refresh"
+  />
   <template v-else>
     <nav class="rail" aria-label="Communities">
       <button
@@ -375,9 +391,19 @@ onUnmounted(() => {
         <template v-if="view.state === 'failed'">
           <h1>TorBoard could not start</h1>
           <p role="alert">{{ view.problem }}</p>
-          <p class="muted">Close the app and open it again to retry.</p>
+          <ChangeFolder v-if="elsewhere" :usual="view.usual_folder" missing />
+          <p v-else class="muted">Close the app and open it again to retry.</p>
         </template>
-        <h1 v-else-if="view.state === 'starting'">Starting…</h1>
+        <template v-else-if="view.state === 'starting'">
+          <h1>Starting…</h1>
+          <template v-if="slow && elsewhere">
+            <p>
+              TorBoard is opening <span class="mono">{{ view.folder }}</span>
+            </p>
+            <p>Your computer may be asking whether TorBoard may use that folder. If so, allow it.</p>
+            <ChangeFolder :usual="view.usual_folder" missing />
+          </template>
+        </template>
         <MapPage
           v-else-if="here.page === 'map'"
           :communities="communities"
@@ -392,6 +418,8 @@ onUnmounted(() => {
           v-model:release="release"
           :me="view.me"
           :folder="view.folder"
+          :usual="view.usual_folder"
+          :can-move="view.can_move"
           :notifications="view.notifications"
           :stay="view.stay === true"
           @changed="refresh"

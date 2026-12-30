@@ -6,6 +6,7 @@ use crate::{
     draft::{Draft, Writing},
     keys::{self, Store},
     map::Map,
+    place::{self, Choice},
     vpn,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -169,6 +170,10 @@ pub struct View {
     pub state: State,
     pub problem: Option<String>,
     pub folder: PathBuf,
+    /// Whether that is the usual one.
+    pub usual_folder: bool,
+    /// Whether the owner can change it in the app.
+    pub can_move: bool,
     pub me: Option<Me>,
     /// The VPN that TorBoard keeps to is off.
     pub vpn_off: bool,
@@ -217,6 +222,11 @@ struct Opened {
 
 pub struct Engine {
     folder: PathBuf,
+    place: place::Place,
+    /// Nothing may be written while the data moves.
+    moving: AtomicBool,
+    /// The network is stopped for that.
+    still: AtomicBool,
     store: Box<dyn Store>,
     opened: OnceLock<Opened>,
     saved: Mutex<Saved>,
@@ -281,9 +291,12 @@ fn lasting(connection: &Connection) -> String {
 }
 
 impl Engine {
-    pub fn new(folder: PathBuf, store: Box<dyn Store>) -> Self {
+    pub fn new(place: place::Place, store: Box<dyn Store>) -> Self {
         Self {
-            folder,
+            folder: place.folder.clone(),
+            place,
+            moving: AtomicBool::new(false),
+            still: AtomicBool::new(false),
             store,
             opened: OnceLock::new(),
             saved: Mutex::default(),
@@ -311,11 +324,17 @@ impl Engine {
             Ok(()) => "The network stopped.".to_owned(),
             Err(error) => format!("{error:#}"),
         };
+        self.fail(problem);
+    }
+
+    pub fn fail(&self, problem: String) {
         tracing::error!(problem, "the engine is not running");
         _ = self.problem.set(problem);
     }
 
     async fn serve(self: &Arc<Self>, connect: Connect) -> Result<()> {
+        let place = self.place.clone();
+        tokio::task::spawn_blocking(move || place.check()).await??;
         let home = Home::open(&self.folder).with_context(|| format!("Cannot use {}", self.folder.display()))?;
         let lock_file = only_one(&home)?;
         let mut saved = match fs::read(self.folder.join("app.json")) {
@@ -331,6 +350,12 @@ impl Engine {
         *lock(&self.saved) = saved;
         *lock(&self.following) = self.load_following();
         _ = self.opened.set(Opened { home: home.clone(), _lock: lock_file });
+        let place = self.place.clone();
+        tokio::task::spawn_blocking(move || {
+            if let Err(error) = place.clear_old() {
+                tracing::warn!(%error, "could not finish changing the folder");
+            }
+        });
 
         let me = loop {
             let ready = self.changed.notified();
@@ -342,6 +367,11 @@ impl Engine {
         };
         let mut resumed = false;
         loop {
+            while self.moving.load(Ordering::Relaxed) {
+                self.still.store(true, Ordering::Relaxed);
+                _ = timeout(Duration::from_millis(200), self.changed.notified()).await;
+            }
+            self.still.store(false, Ordering::Relaxed);
             let device = lock(&self.saved).only_device.clone();
             let index = device.as_deref().and_then(vpn::index);
             let mut connect = connect.clone();
@@ -375,7 +405,10 @@ impl Engine {
     /// Waits until the owner chooses another connection, or the VPN goes off
     /// or comes back.
     async fn connection_changed(&self, device: &Option<String>, index: &Option<String>) {
-        while lock(&self.saved).only_device == *device && device.as_deref().and_then(vpn::index) == *index {
+        while lock(&self.saved).only_device == *device
+            && device.as_deref().and_then(vpn::index) == *index
+            && !self.moving.load(Ordering::Relaxed)
+        {
             _ = timeout(LOOK_FOR_VPN_EVERY, self.changed.notified()).await;
         }
     }
@@ -408,6 +441,51 @@ impl Engine {
             let wait = if connections.is_empty() { REMEMBER_EVERY / 6 } else { REMEMBER_EVERY };
             tokio::time::sleep(wait).await;
         }
+    }
+
+    /// What keeping the data in another folder would mean. Without one, the
+    /// usual folder.
+    pub fn consider_folder(&self, picked: Option<&Path>) -> Result<Choice> {
+        self.place.consider(picked)
+    }
+
+    /// Moves the data, or uses what is there already. The app has to start again
+    /// afterwards. Only a failure lets this engine go on. `filled` is what the
+    /// owner was told about the folder.
+    pub async fn change_folder(&self, picked: Option<PathBuf>, filled: bool) -> Result<()> {
+        let choice = self.place.consider(picked.as_deref())?;
+        ensure!(choice.filled == filled, "Something changed in that folder. Choose it again.");
+        if choice.filled || self.opened.get().is_none() {
+            return self.place.adopt(&choice.folder);
+        }
+        let busy = "TorBoard is still signing something. Try again when that is done.";
+        ensure!(lock(&self.founding).is_none(), busy);
+        let pen = self.pen.try_lock().ok().context(busy)?;
+        ensure!(!self.moving.swap(true, Ordering::Relaxed), "It is already moving.");
+        self.changed.notify_one();
+        let result = self.move_to(choice.folder).await;
+        if result.is_ok() {
+            // Nothing more is written until the app starts again.
+            std::mem::forget(pen);
+        } else {
+            self.moving.store(false, Ordering::Relaxed);
+            self.changed.notify_one();
+        }
+        result
+    }
+
+    async fn move_to(&self, folder: PathBuf) -> Result<()> {
+        let quiet = async {
+            while lock(&self.member).is_some() && !self.still.load(Ordering::Relaxed) {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        };
+        timeout(STOP_WITHIN * 3, quiet).await.context("TorBoard could not pause. Try again.")?;
+        let (place, to) = (self.place.clone(), folder.clone());
+        tokio::task::spawn_blocking(move || place.copy(&to)).await??;
+        // The owner may have changed something meanwhile, such as a setting.
+        let _held = (lock(&self.saved), lock(&self.following), lock(&self.writing));
+        self.place.switch(&folder)
     }
 
     fn home(&self) -> Result<&Home> {
@@ -459,6 +537,8 @@ impl Engine {
             state,
             problem,
             folder: self.folder.clone(),
+            usual_folder: self.place.is_usual(),
+            can_move: self.place.can_change(),
             toured: saved.toured,
             vpn_off: saved.only_device.as_deref().is_some_and(|d| vpn::index(d).is_none()),
             me: saved.account.map(|id| Me {
@@ -1151,7 +1231,7 @@ mod tests {
 
     /// Nothing in these tests goes beyond this computer.
     fn start(folder: &Path, store: impl Store + 'static) -> Arc<Engine> {
-        let engine = Arc::new(Engine::new(folder.into(), Box::new(store)));
+        let engine = Arc::new(Engine::new(place::Place::fixed(folder.into()), Box::new(store)));
         let running = engine.clone();
         let alone = Connect { dht: false, local: false, ..Default::default() };
         tokio::spawn(async move { running.run(alone).await });
@@ -1574,5 +1654,55 @@ mod tests {
         let file = folder.path().join("file");
         fs::write(&file, "").unwrap();
         until(&start(&file, Memory::default()), |v| v.state == State::Failed).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_data_moves_while_the_app_runs() {
+        let (usual, drive) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let find = || place::Place::find(usual.path().into()).unwrap();
+        let run = |place: place::Place| {
+            let engine = Arc::new(Engine::new(place, Box::new(Memory::default())));
+            let running = engine.clone();
+            let connect = Connect { dht: false, local: false, ..Default::default() };
+            tokio::spawn(async move { running.run(connect).await });
+            engine
+        };
+        let kevin = run(find());
+        until(&kevin, |v| v.state == State::SigningUp).await;
+        kevin.create_account("kevin", false).unwrap();
+        kevin.go_online().unwrap();
+        until(&kevin, |v| v.state == State::Running).await;
+        kevin.found_with("Linux", "", 0).await.unwrap();
+        let id = until(&kevin, |v| !v.communities.is_empty()).await.communities[0].id;
+
+        // Nothing changes when it cannot be done, and the app goes on.
+        fs::write(drive.path().join("holiday.jpg"), "").unwrap();
+        fs::create_dir(drive.path().join("TorBoard")).unwrap();
+        fs::write(drive.path().join("TorBoard/other"), "").unwrap();
+        assert!(kevin.change_folder(Some(drive.path().into()), false).await.is_err());
+        assert!(kevin.change_folder(Some(drive.path().into()), true).await.is_err());
+        assert!(!find().changed);
+        fs::remove_dir_all(drive.path().join("TorBoard")).unwrap();
+
+        kevin.change_folder(Some(drive.path().into()), false).await.unwrap();
+        kevin.stop().await;
+        drop(kevin);
+        let place = find();
+        assert!(place.changed);
+        // Windows has two ways to write the same path.
+        let full = |path: &Path| fs::canonicalize(path).unwrap();
+        assert_eq!(full(&place.folder), full(drive.path()).join("TorBoard"));
+
+        let kevin = run(place);
+        let view = until(&kevin, |v| v.state == State::Running && !v.communities.is_empty()).await;
+        assert_eq!((view.communities[0].id, view.me.unwrap().nickname.as_str()), (id, "kevin"));
+        assert!(!view.usual_folder && view.can_move);
+        for _ in 0..50 {
+            if !usual.path().join("app.json").exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(!usual.path().join("app.json").exists() && !usual.path().join("communities").exists());
     }
 }

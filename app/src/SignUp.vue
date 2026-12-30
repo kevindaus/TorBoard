@@ -2,11 +2,12 @@
 import { computed, ref } from "vue";
 import Avatar from "./Avatar.vue";
 import BackupWords from "./BackupWords.vue";
+import ChangeFolder from "./ChangeFolder.vue";
 import ConnectionChoice from "./ConnectionChoice.vue";
 import { createAccount, goOnline, restoreAccount, type Me } from "./engine";
 import { useTask } from "./task";
 
-const { me } = defineProps<{ me: Me | null }>();
+const { me } = defineProps<{ me: Me | null; folder: string; usual: boolean; canMove: boolean }>();
 const emit = defineEmits<{ changed: [] }>();
 
 const { busy, problem, run } = useTask();
@@ -70,6 +71,13 @@ const online = () =>
         <button type="button" class="button plain" :disabled="busy" @click="change(!restoring)">
           {{ restoring ? "Create a new account instead" : "I already have an account" }}
         </button>
+        <details v-if="canMove">
+          <summary>Where TorBoard keeps its data</summary>
+          <p class="muted where">
+            Your settings and communities are saved in <span class="mono">{{ folder }}</span>
+          </p>
+          <ChangeFolder :usual="usual" />
+        </details>
       </form>
 
       <template v-else-if="step === 'words'">
@@ -96,3 +104,10 @@ const online = () =>
     </main>
   </div>
 </template>
+
+<style scoped>
+.where {
+  margin: 8px 0;
+  overflow-wrap: anywhere;
+}
+</style>

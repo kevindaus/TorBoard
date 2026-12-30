@@ -5,12 +5,14 @@ mod draft;
 mod engine;
 mod keys;
 mod map;
+mod place;
 mod updates;
 mod vpn;
 
 use draft::Draft;
 use engine::{Activity, Blocks, Closing, Engine, Problem, View, Ways};
 use map::Map;
+use place::{Choice, Place};
 use std::{
     path::PathBuf,
     sync::{Arc, atomic::AtomicBool},
@@ -21,6 +23,7 @@ use tauri::{
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
 use tauri_plugin_autostart::ManagerExt;
+use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_notification::NotificationExt;
 use torboard_core::work;
 use torboard_core::{AccountId, RecordId};
@@ -277,6 +280,35 @@ async fn save_evidence(handle: AppHandle, app: App<'_>, what: What) -> Result<Pa
     wait(app, move |e| Ok(e.save_evidence(&what, &folder.join("TorBoard evidence"))?)).await
 }
 
+/// Lets the owner pick a folder for the data, or looks at the usual one.
+/// Nothing changes yet.
+#[tauri::command]
+async fn pick_data_folder(window: tauri::Window, app: App<'_>, usual: bool) -> Result<Option<Choice>, Problem> {
+    wait(app, move |e| {
+        if usual {
+            return Ok(Some(e.consider_folder(None)?));
+        }
+        let picked = window.dialog().file().set_parent(&window).blocking_pick_folder();
+        let Some(picked) = picked else { return Ok(None) };
+        let picked = picked.into_path().map_err(anyhow::Error::from)?;
+        Ok(Some(e.consider_folder(Some(&picked))?))
+    })
+    .await
+}
+
+/// Does what the owner agreed to, and starts the app again.
+#[tauri::command]
+async fn change_data_folder(
+    handle: AppHandle,
+    app: App<'_>,
+    picked: Option<PathBuf>,
+    filled: bool,
+) -> Result<(), Problem> {
+    app.change_folder(picked, filled).await?;
+    handle.request_restart();
+    Ok(())
+}
+
 #[tauri::command]
 async fn show_folder(folder: PathBuf) -> Result<(), Problem> {
     tauri_plugin_opener::reveal_item_in_dir(folder).map_err(|error| {
@@ -412,6 +444,7 @@ fn main() {
     };
     let app = builder
         .plugin(tauri_plugin_autostart::Builder::new().arg(IN_BACKGROUND).build())
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
@@ -458,6 +491,8 @@ fn main() {
             start_with_computer,
             save_evidence,
             show_folder,
+            pick_data_folder,
+            change_data_folder,
             finish_tour,
             updates::updates,
             updates::look_for_updates_automatically,
@@ -466,19 +501,30 @@ fn main() {
         ])
         .setup(|app| {
             // The same variable as the command-line tool, so both can share a folder.
-            let folder = match std::env::var_os("TORBOARD_HOME") {
-                Some(folder) => PathBuf::from(folder),
-                None => app.path().app_local_data_dir()?,
+            let (place, problem) = match std::env::var_os("TORBOARD_HOME") {
+                Some(folder) => (Place::fixed(folder.into()), None),
+                None => {
+                    let usual = app.path().app_local_data_dir()?;
+                    match Place::find(usual.clone()) {
+                        Ok(place) => (place, None),
+                        Err(error) => (Place::fixed(usual), Some(format!("{error:#}"))),
+                    }
+                }
             };
-            let engine = Arc::new(Engine::new(folder, Box::new(keys::System)));
+            let changed = place.changed;
+            let engine = Arc::new(Engine::new(place, Box::new(keys::System)));
             app.manage(engine.clone());
             let (watcher, handle) = (engine.clone(), app.handle().clone());
             tauri::async_runtime::spawn(async move { watcher.watch_news(|news| tell(&handle, news)).await });
-            tauri::async_runtime::spawn(async move { engine.run(Connect::default()).await });
+            match problem {
+                Some(problem) => engine.fail(problem),
+                None => _ = tauri::async_runtime::spawn(async move { engine.run(Connect::default()).await }),
+            }
             if let Err(error) = add_icon(app) {
                 tracing::warn!(%error, "no icon near the clock");
             }
-            if !std::env::args().any(|a| a == IN_BACKGROUND) {
+            // Changing the folder starts the app again in the same way.
+            if changed || !std::env::args().any(|a| a == IN_BACKGROUND) {
                 show(app.handle());
             }
             Ok(())
