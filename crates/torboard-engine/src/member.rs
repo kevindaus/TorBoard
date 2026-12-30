@@ -30,6 +30,7 @@ use torboard_core::{
     discover::{Card, Fetched, Graph, Limits, discover},
     id::hash,
     manifest::{Manifest, SegmentInfo},
+    plain,
 };
 use torboard_net::{Address, Incoming, Network, Peer, Protocol, Sender, Source, Verdict};
 use torboard_store::Home;
@@ -241,7 +242,7 @@ impl Member {
         let summary = |(id, joined): (RecordId, Arc<Joined>)| {
             joined.with(|r| Summary {
                 id,
-                name: r.community.genesis.name.clone(),
+                name: plain(&r.community.genesis.name),
                 description: r.community.genesis.description.clone(),
                 topics: r.community.count(Kind::Topic),
                 replies: r.community.count(Kind::Post),

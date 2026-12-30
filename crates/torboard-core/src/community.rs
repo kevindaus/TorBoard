@@ -1,7 +1,7 @@
 //! One community's records and what follows from them.
 
 use crate::{
-    Account, AccountId, Body, Error, Kind, Record, RecordId, Result, Time,
+    Account, AccountId, Body, Error, Kind, Record, RecordId, Result, Time, plain,
     record::{Blocklist, Draft, Genesis, MainTopic, Reference},
     time::DAY,
     work::EFFORT_PER_SECOND,
@@ -46,7 +46,7 @@ pub struct Thread {
 
 /// Two spellings of a main topic's name are the same if this is.
 pub fn same_name(name: &str) -> String {
-    name.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+    plain(name).to_lowercase()
 }
 
 pub struct Community {

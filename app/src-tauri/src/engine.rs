@@ -24,7 +24,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::{sync::Notify, time::timeout};
-use torboard_core::{Account, AccountId, RecordId, Time, discover::Limits, record::Genesis};
+use torboard_core::{Account, AccountId, RecordId, Time, discover::Limits, plain_name, record::Genesis};
 use torboard_engine::{
     CommunityLink, Connect, Member, Replica, Role, Session,
     activity::Event,
@@ -261,10 +261,16 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 fn check_nickname(nickname: &str) -> Result<String> {
-    let nickname = nickname.trim();
+    let nickname = nickname.split_whitespace().collect::<Vec<_>>().join(" ");
+    let nickname = nickname.as_str();
     ensure!(!nickname.is_empty(), "Choose a nickname.");
     ensure!(nickname.chars().count() <= MAX_NICKNAME, "Use at most {MAX_NICKNAME} characters.");
     ensure!(!nickname.chars().any(char::is_control), "Use ordinary characters.");
+    ensure!(
+        plain_name(nickname) == nickname,
+        "Others would see that name as “{}”. Choose another.",
+        plain_name(nickname)
+    );
     Ok(nickname.to_owned())
 }
 

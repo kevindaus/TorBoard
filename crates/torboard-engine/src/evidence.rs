@@ -62,7 +62,7 @@ impl Replica {
                 let under = |r: &&Arc<Record>| matches!(&r.body, Body::Post(p) if p.topic == *post);
                 community.records().filter(under).for_each(|r| parents(r));
                 wanted.insert(*post);
-                title(topic).0.to_owned()
+                title(topic).0
             }
             What::Message { post, message, .. } => {
                 let (topic, message) = (community.get(post)?, community.get(message)?);
@@ -190,7 +190,7 @@ pub fn collect(what: &What, parts: Vec<Part>, now: Time) -> Option<Evidence> {
 fn show(
     out: &mut String,
     record: &Record,
-    numbers: &HashMap<RecordId, (usize, &str)>,
+    numbers: &HashMap<RecordId, (usize, String)>,
     see: &impl Fn(&RecordId) -> String,
     later: Option<&Vec<String>>,
 ) {
@@ -211,10 +211,10 @@ fn show(
         Body::Reference(r) => (format!("removed the link to the community {}", r.community), ""),
         Body::Blocklist(b) => (format!("published the block list \"{}\"", line(&b.title)), ""),
     };
-    let named = |id: &RecordId| numbers.get(id).map_or("", |(_, name)| *name);
-    let name = target(record).as_ref().map_or(nickname(record), named);
+    let named = |id: &RecordId| numbers.get(id).map(|(_, name)| name.clone()).unwrap_or_default();
+    let name = target(record).as_ref().map_or_else(|| nickname(record), named);
     let space = if name.is_empty() { "" } else { " " };
-    _ = writeln!(out, "\n[{}] {}{space}({}) {did}", numbers[&record.id].0, line(name), record.author().tag());
+    _ = writeln!(out, "\n[{}] {}{space}({}) {did}", numbers[&record.id].0, line(&name), record.author().tag());
     _ = writeln!(out, "    {}, record {}", clock(record.header.time), record.id);
     for note in later.into_iter().flatten() {
         _ = writeln!(out, "    {note}");

@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 use torboard_core::{
     AccountId, Body, Record, RecordId, Time,
     community::{Message, Thread, same_name},
+    plain, plain_name,
     record::BlockEntry,
 };
 
@@ -214,19 +215,24 @@ pub(crate) fn cut(text: &str, max: usize) -> String {
     }
 }
 
-pub(crate) fn title(record: &Record) -> (&str, Option<&str>) {
+/// The title and main topic, as shown.
+pub(crate) fn title(record: &Record) -> (String, Option<String>) {
     match &record.body {
-        Body::Topic(t) => (&t.title, t.main_topic.as_deref()),
-        _ => ("", None),
+        Body::Topic(t) => (
+            Some(plain(&t.title)).filter(|t| !t.is_empty()).unwrap_or("Untitled".into()),
+            t.main_topic.as_deref().map(plain),
+        ),
+        _ => (String::new(), None),
     }
 }
 
-pub(crate) fn nickname(record: &Record) -> &str {
+/// The author's name in this record, as shown.
+pub(crate) fn nickname(record: &Record) -> String {
     match &record.body {
-        Body::Topic(t) => &t.nickname,
-        Body::Post(p) => &p.nickname,
-        Body::Profile(p) => &p.nickname,
-        _ => "",
+        Body::Topic(t) => plain_name(&t.nickname),
+        Body::Post(p) => plain_name(&p.nickname),
+        Body::Profile(p) => plain_name(&p.nickname),
+        _ => String::new(),
     }
 }
 
@@ -263,12 +269,7 @@ impl<'a> Reader<'a> {
 
     fn author(&self, record: &Record) -> Author {
         let author = record.author();
-        Author {
-            account: author,
-            nickname: nickname(record).into(),
-            tag: author.tag(),
-            split: self.split.contains(&author),
-        }
+        Author { account: author, nickname: nickname(record), tag: author.tag(), split: self.split.contains(&author) }
     }
 
     fn card(&self, thread: &Thread) -> Card {
@@ -310,7 +311,8 @@ impl<'a> Reader<'a> {
     fn quote(&self, target: &RecordId, thread: &Thread) -> Quote {
         match thread.replies.iter().find(|r| r.record.id == *target) {
             Some(r) if !self.hides(r) && !r.retracted => {
-                Quote { nickname: nickname(&r.record).into(), text: cut(&r.text, QUOTE) }
+                let name = Some(nickname(&r.record)).filter(|n| !n.is_empty());
+                Quote { nickname: name.unwrap_or("No name".into()), text: cut(&r.text, QUOTE) }
             }
             _ => Quote { nickname: String::new(), text: String::new() },
         }
@@ -325,7 +327,7 @@ impl Replica {
         let mut found: HashMap<String, MainTopic> = HashMap::new();
         for (record, main) in self.community.main_topics() {
             if !hidden.contains_key(&record.author()) {
-                let topic = MainTopic { name: main.name.clone(), description: main.description.clone(), posts: 0 };
+                let topic = MainTopic { name: plain(&main.name), description: main.description.clone(), posts: 0 };
                 found.entry(same_name(&main.name)).or_insert(topic);
             }
         }
@@ -335,8 +337,9 @@ impl Replica {
                 && !topic.retracted
                 && !hidden.contains_key(&topic.record.author())
             {
-                let new = || MainTopic { name: name.into(), description: String::new(), posts: 0 };
-                found.entry(same_name(name)).or_insert_with(new).posts += 1;
+                let key = same_name(&name);
+                let new = || MainTopic { name, description: String::new(), posts: 0 };
+                found.entry(key).or_insert_with(new).posts += 1;
             }
         }
         let mut found: Vec<_> = found.into_iter().collect();
@@ -348,7 +351,7 @@ impl Replica {
         let reader = Reader::new(self);
         let wanted = query.main_topic.as_deref().map(same_name);
         let mut threads = self.community.threads();
-        threads.retain(|t| wanted.is_none() || title(&t.topic.record).1.map(same_name) == wanted);
+        threads.retain(|t| wanted.is_none() || title(&t.topic.record).1.as_deref().map(same_name) == wanted);
         let before = threads.len();
         let hidden = before - threads.iter().filter(|t| !reader.hides(&t.topic)).count();
         if !query.show_hidden {
@@ -363,7 +366,7 @@ impl Replica {
 
     /// The latest name that an account used here, or nothing.
     pub fn latest_name(&self, account: &AccountId) -> String {
-        self.community.by_author(account).rev().map(|r| nickname(r)).find(|n| !n.is_empty()).unwrap_or("").into()
+        self.community.by_author(account).rev().map(|r| nickname(r)).find(|n| !n.is_empty()).unwrap_or_default()
     }
 
     /// Block lists that name somebody, and those the reader follows.
@@ -382,7 +385,7 @@ impl Replica {
                 publisher: *publisher,
                 tag: publisher.tag(),
                 nickname: self.latest_name(publisher),
-                title: list.title.clone(),
+                title: plain(&list.title),
                 time: record.header.time,
                 entries: list.entries.iter().map(entry).collect(),
                 followed: self.settings.lists.contains(publisher),
@@ -403,7 +406,7 @@ impl Replica {
         for record in self.community.by_author(account) {
             let (name, time) = (nickname(record), record.header.time);
             if !name.is_empty() {
-                person = person.and(Person { names: vec![(name.into(), time)], ..Person::unknown(*account) });
+                person = person.and(Person { names: vec![(name, time)], ..Person::unknown(*account) });
             }
             // By number, so the last one counts, whatever time it claims.
             if let Body::Profile(p) = &record.body {
@@ -417,7 +420,7 @@ impl Replica {
                     person.written.push(Written {
                         community: self.community.id,
                         post: thread.topic.record.id,
-                        title: title.into(),
+                        title: title.clone(),
                         reply: message.record.id != thread.topic.record.id,
                         time: message.record.header.time,
                         excerpt: if message.retracted { String::new() } else { cut(&message.text, EXCERPT) },
@@ -437,10 +440,6 @@ impl Replica {
         let thread = self.community.threads().into_iter().find(|t| t.topic.record.id == *topic)?;
         let (title, main_topic) = title(&thread.topic.record);
         let messages = std::iter::once(&thread.topic).chain(&thread.replies);
-        Some(Whole {
-            title: title.into(),
-            main_topic: main_topic.map(Into::into),
-            entries: messages.map(|m| reader.entry(m, &thread)).collect(),
-        })
+        Some(Whole { title, main_topic, entries: messages.map(|m| reader.entry(m, &thread)).collect() })
     }
 }

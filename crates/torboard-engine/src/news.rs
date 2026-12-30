@@ -111,7 +111,7 @@ impl Replica {
                     // History that is only now being fetched is not news.
                     && message.record.header.time.0 > since.0 - CLOCKS
             };
-            let since = main_topic.and_then(|name| topics?.get(&same_name(name)));
+            let since = main_topic.as_deref().and_then(|name| topics?.get(&same_name(name)));
             let post = since.filter(|s| !following.muted.contains(&id) && is_new(&thread.topic, **s));
             let since = self.followed_since(&thread, following);
             let replies: Vec<_> = thread.replies.iter().filter(|r| since.is_some_and(|s| is_new(r, s))).collect();
@@ -121,12 +121,12 @@ impl Replica {
                 news.push(News {
                     community: self.community.id,
                     post: id,
-                    title: title.into(),
-                    main_topic: main_topic.map(Into::into),
+                    title,
+                    main_topic,
                     replies: replies.len(),
                     author: Author {
                         account,
-                        nickname: nickname(&newest.record).into(),
+                        nickname: nickname(&newest.record),
                         tag: account.tag(),
                         split: split.contains(&account),
                     },

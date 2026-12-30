@@ -151,3 +151,46 @@ async fn following_endless_topics_changes_nothing() {
     }
     assert_eq!(member.communities().len(), 1);
 }
+
+/// Sends one new record after another, all of them valid.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_flood_of_posts_leaves_room_for_others() {
+    let kevin = place(None);
+    let member = run(&kevin, 6, Timing::default()).await;
+    let at = address(member.network()).await;
+    let (evil, friend) = (place(Some(&kevin.genesis)), place(Some(&kevin.genesis)));
+    let mut flood = Replica::open(&evil.home, &evil.community, Some(evil.account.id())).unwrap();
+    // Without a puzzle, the first 20 cost nothing.
+    let lines: Vec<_> = (0..20)
+        .map(|n| flood.write(&evil.account, topic(&format!("spam {n}")), Time::now()).unwrap().line.clone())
+        .collect();
+    let (network, _asked) = start(7);
+    let live = format!("torboard/1/{}", kevin.community);
+    network.join(live.clone()).await;
+    network.dial(at.clone()).await.unwrap();
+    let flooding = tokio::spawn(async move {
+        for n in 0.. {
+            // A space more makes it another message, and not a valid record.
+            let line = format!("{}{}", lines[n % lines.len()], " ".repeat(n / lines.len()));
+            _ = network.publish(live.clone(), line.into_bytes()).await;
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    });
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(member.communities()[0].topics > 10, "the flood did not arrive");
+
+    let other = run(&friend, 8, Timing::default()).await;
+    other.network().dial(at).await.unwrap();
+    while other.network().connections().await.is_empty() {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let mut replica = Replica::open(&friend.home, &friend.community, Some(friend.account.id())).unwrap();
+    let id = replica.write(&friend.account, topic("Hello"), Time::now()).unwrap().id;
+    let began = Instant::now();
+    while member.read(&kevin.community, |r| r.community.get(&id).is_none()).unwrap() {
+        assert!(began.elapsed() < Duration::from_secs(15), "the friend's topic never came");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    println!("came after {:?}", began.elapsed());
+    flooding.abort();
+}
