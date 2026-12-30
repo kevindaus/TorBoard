@@ -27,6 +27,7 @@ use torboard_engine::{
     CommunityLink, Connect, Member, Replica, Role, Session,
     activity::Event,
     member::{Copy, Summary, Timing},
+    news::{Following, News},
     reading::{List, MainTopic, Person, Posts, Query, Whole},
     replica::Settings,
     session::my_id,
@@ -49,6 +50,7 @@ const MAX_STEPS: u32 = 3;
 const LOOK_FOR_VPN_EVERY: Duration = Duration::from_secs(2);
 /// Members to try again the next time, for when nobody else can introduce them.
 const REMEMBERED: usize = 20;
+const LOOK_FOR_NEWS_EVERY: Duration = Duration::from_secs(4);
 const REMEMBER_EVERY: Duration = Duration::from_secs(60);
 
 /// The agreed settings of a new community.
@@ -172,6 +174,10 @@ pub struct View {
     pub communities: Vec<Summary>,
     pub founding: Option<Founding>,
     pub writing: Vec<Writing>,
+    /// What the owner follows and has not read, the newest first.
+    pub news: Vec<News>,
+    /// Whether the operating system shows them too.
+    pub notifications: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -204,6 +210,8 @@ pub struct Engine {
     problem: OnceLock<String>,
     founding: Mutex<Option<(Founding, Arc<AtomicBool>)>>,
     writing: Mutex<Vec<Writing>>,
+    following: Mutex<Following>,
+    news: Mutex<Vec<News>>,
     /// Held by whoever is solving a puzzle, so that records follow each other.
     pen: tokio::sync::Mutex<()>,
     seen: OnceLock<()>,
@@ -267,6 +275,8 @@ impl Engine {
             problem: OnceLock::new(),
             founding: Mutex::default(),
             writing: Mutex::default(),
+            following: Mutex::default(),
+            news: Mutex::default(),
             pen: Default::default(),
             seen: OnceLock::new(),
         }
@@ -300,6 +310,7 @@ impl Engine {
             saved = Saved { account: Some(id), place: Place::Tool, backed_up: true, ..saved };
         }
         *lock(&self.saved) = saved;
+        *lock(&self.following) = self.load_following();
         _ = self.opened.set(Opened { home: home.clone(), _lock: lock_file });
 
         let me = loop {
@@ -442,6 +453,8 @@ impl Engine {
             communities: member.as_ref().map(|m| m.communities()).unwrap_or_default(),
             founding: lock(&self.founding).as_ref().map(|(founding, _)| founding.clone()),
             writing: lock(&self.writing).clone(),
+            news: lock(&self.news).clone(),
+            notifications: !lock(&self.following).quiet,
         }
     }
 
@@ -702,6 +715,98 @@ impl Engine {
         }
         person.written.truncate(limit);
         Ok(person)
+    }
+
+    fn load_following(&self) -> Following {
+        let Ok(bytes) = fs::read(self.folder.join("following.json")) else { return Following::default() };
+        serde_json::from_slice(&bytes).unwrap_or_else(|error| {
+            tracing::warn!(%error, "following.json is damaged");
+            Following::default()
+        })
+    }
+
+    fn change_following(&self, change: impl FnOnce(&mut Following)) -> Result<()> {
+        {
+            let mut following = lock(&self.following);
+            let mut next = following.clone();
+            change(&mut next);
+            let (path, new) = (self.folder.join("following.json"), self.folder.join("following.json.new"));
+            fs::write(&new, serde_json::to_vec_pretty(&next)?).and_then(|()| fs::rename(new, path))?;
+            *following = next;
+        }
+        self.look_for_news()
+    }
+
+    /// Goes through everything stored, so not for every look at the window.
+    pub fn look_for_news(&self) -> Result<()> {
+        let member = self.member()?;
+        let following = lock(&self.following).clone();
+        let mut news = Vec::new();
+        for community in member.communities() {
+            news.extend(member.read(&community.id, |r| r.news(&following))?);
+        }
+        news.sort_by_key(|n| std::cmp::Reverse(n.time));
+        *lock(&self.news) = news;
+        Ok(())
+    }
+
+    /// Follows a post, or stops doing so.
+    pub fn follow_post(&self, post: RecordId, follow: bool) -> Result<()> {
+        self.change_following(|f| f.follow_post(post, follow, Time::now()))
+    }
+
+    /// Follows new posts in a main topic, or stops doing so.
+    pub fn follow_main_topic(&self, community: RecordId, name: &str, follow: bool) -> Result<()> {
+        self.change_following(|f| f.follow_main_topic(community, name, follow, Time::now()))
+    }
+
+    pub fn follows_post(&self, community: RecordId, post: RecordId) -> Result<bool> {
+        let following = lock(&self.following).clone();
+        self.member()?.read(&community, |r| r.follows(&post, &following))
+    }
+
+    pub fn follows_main_topic(&self, community: RecordId, name: &str) -> bool {
+        lock(&self.following).has_main_topic(&community, name)
+    }
+
+    /// Notes that the owner has seen a post as it is now, or everything.
+    pub fn mark_read(&self, post: Option<RecordId>) -> Result<()> {
+        self.change_following(|f| match post {
+            Some(post) => _ = f.read.insert(post, Time::now()),
+            None => f.all_read = Some(Time::now()),
+        })
+    }
+
+    pub fn notify(&self, on: bool) -> Result<()> {
+        self.change_following(|f| f.quiet = !on)
+    }
+
+    /// Looks for news now and then, and hands over what was not there before.
+    /// What was still unread when the app closed is not repeated.
+    pub async fn watch_news(&self, tell: impl Fn(&[News])) {
+        let mut before = None;
+        let mut told: Option<HashSet<(RecordId, Time)>> = None;
+        loop {
+            tokio::time::sleep(LOOK_FOR_NEWS_EVERY).await;
+            let Ok(member) = self.member() else { continue };
+            let now: Vec<_> = member.communities().into_iter().map(|c| (c.id, c.records, c.hidden)).collect();
+            if before.as_ref() == Some(&now) {
+                continue;
+            }
+            before = Some(now);
+            if let Err(error) = tokio::task::block_in_place(|| self.look_for_news()) {
+                tracing::warn!(%error, "could not look for news");
+                continue;
+            }
+            let (news, quiet) = (lock(&self.news).clone(), lock(&self.following).quiet);
+            let all = news.iter().map(|n| (n.post, n.time)).collect();
+            if let Some(told) = told.replace(all) {
+                let new: Vec<_> = news.into_iter().filter(|n| !told.contains(&(n.post, n.time))).collect();
+                if !quiet && !new.is_empty() {
+                    tell(&new);
+                }
+            }
+        }
     }
 
     pub fn blocks(&self) -> Result<Blocks> {
@@ -1131,6 +1236,43 @@ mod tests {
         let person = kevin.person(account, 0).unwrap();
         assert_eq!(person.names.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["marie", "mara"]);
         assert_eq!((person.about.unwrap().0.as_str(), person.written.len(), person.total), ("I fix routers.", 0, 1));
+        kevin.stop().await;
+        mara.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn news_comes_from_what_the_owner_follows() {
+        let (first, second) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (kevin, mara) = tokio::join!(online(first.path(), "kevin"), online(second.path(), "mara"));
+        kevin.found_with("Linux", "", 0).await.unwrap();
+        let id = until(&kevin, |v| !v.communities.is_empty()).await.communities[0].id;
+        let peers = kevin.member().unwrap().network().addresses().await;
+        let peers = peers.into_iter().filter(|a| a.to_string().starts_with("/ip4/127.")).collect();
+        mara.join(&CommunityLink { community: id, peers }.to_string()).await.unwrap();
+        mara.follow_main_topic(id, "Kernel", true).unwrap();
+        assert!(mara.follows_main_topic(id, " kernel"));
+
+        let post =
+            |title: &str| Draft::Post { main_topic: Some("kernel".into()), title: title.into(), text: "Hi".into() };
+        kevin.write(id, post("Hello")).unwrap();
+        until(&mara, |v| v.communities[0].topics == 1).await;
+        mara.look_for_news().unwrap();
+        let news = mara.view().await.news;
+        assert_eq!((news.len(), news[0].title.as_str(), news[0].replies), (1, "Hello", 0));
+        let post = news[0].post;
+        mara.mark_read(Some(post)).unwrap();
+        assert!(mara.view().await.news.is_empty());
+
+        for text in ["One", "Two"] {
+            mara.write(id, Draft::Reply { post, to: post, text: text.into() }).unwrap();
+        }
+        until(&kevin, |v| v.communities[0].replies == 2).await;
+        kevin.look_for_news().unwrap();
+        let news = kevin.view().await.news;
+        assert_eq!((news.len(), news[0].replies, news[0].excerpt.as_str()), (1, 2, "Two"), "its author follows it");
+        assert!(kevin.follows_post(id, post).unwrap());
+        kevin.follow_post(post, false).unwrap();
+        assert!(kevin.view().await.news.is_empty() && !kevin.follows_post(id, post).unwrap());
         kevin.stop().await;
         mara.stop().await;
     }

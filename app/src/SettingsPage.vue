@@ -2,11 +2,11 @@
 import { ref } from "vue";
 import Avatar from "./Avatar.vue";
 import ConnectionChoice from "./ConnectionChoice.vue";
-import { rename, type Me, type Release } from "./engine";
+import { notify, rename, type Me, type Release } from "./engine";
 import { useTask } from "./task";
 import UpdateChoice from "./UpdateChoice.vue";
 
-const { me } = defineProps<{ me: Me; folder: string }>();
+const { me } = defineProps<{ me: Me; folder: string; notifications: boolean }>();
 const release = defineModel<Release | null>("release", { required: true });
 const emit = defineEmits<{ changed: []; backup: []; tour: []; blocks: [] }>();
 const { busy, problem, run } = useTask();
@@ -19,6 +19,11 @@ const save = () =>
     saved.value = false;
     await rename(nickname.value);
     saved.value = true;
+    emit("changed");
+  });
+const choose = (on: boolean) =>
+  run(async () => {
+    await notify(on);
     emit("changed");
   });
 const copy = () =>
@@ -70,6 +75,21 @@ const copy = () =>
     <section>
       <h2>Connection</h2>
       <ConnectionChoice @changed="emit('changed')" />
+    </section>
+    <section>
+      <h2>Notifications</h2>
+      <label class="check">
+        <input
+          type="checkbox"
+          :checked="notifications"
+          :disabled="busy"
+          @change="choose(($event.target as HTMLInputElement).checked)"
+        />
+        Notify me about news while I use other programs
+      </label>
+      <p class="muted">
+        You get news from posts you wrote in, and from posts and main topics you follow. TorBoard has to be open.
+      </p>
     </section>
     <section>
       <h2>Blocks</h2>

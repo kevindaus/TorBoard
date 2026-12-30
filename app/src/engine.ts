@@ -157,6 +157,24 @@ export interface View {
   communities: Community[];
   founding: { name: string; problem: string | null } | null;
   writing: Writing[];
+  /** What the owner follows and has not read, the newest first. */
+  news: News[];
+  /** Whether the operating system shows them too. */
+  notifications: boolean;
+}
+
+/** A post with something new in it. */
+export interface News {
+  community: string;
+  post: string;
+  title: string;
+  main_topic: string | null;
+  /** How many replies are new. With none, the post itself is. */
+  replies: number;
+  /** Of the newest one. */
+  author: Author;
+  excerpt: string;
+  time: string;
 }
 
 /** Something being written, which takes some computing first. */
@@ -246,6 +264,15 @@ export const getMainTopics = (community: string) => invoke<MainTopic[]>("main_to
 export const getPosts = (community: string, query: Query) => invoke<Posts>("posts", { community, query });
 export const getWhole = (community: string, post: string) => invoke<Whole>("whole", { community, post });
 export const getPerson = (account: string, limit: number) => invoke<Person>("person", { account, limit });
+export const followsPost = (community: string, post: string) => invoke<boolean>("follows_post", { community, post });
+export const followPost = (post: string, follow: boolean) => invoke("follow_post", { post, follow });
+export const followsMainTopic = (community: string, name: string) =>
+  invoke<boolean>("follows_main_topic", { community, name });
+export const followMainTopic = (community: string, name: string, follow: boolean) =>
+  invoke("follow_main_topic", { community, name, follow });
+/** Without a post, everything. */
+export const markRead = (post: string | null) => invoke("mark_read", { post });
+export const notify = (on: boolean) => invoke("notify", { on });
 export const getBlocks = () => invoke<Blocks>("blocks");
 /** Hides an account from the owner only, in every community. */
 export const block = (account: string, blocked: boolean) => invoke("block", { account, blocked });

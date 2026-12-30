@@ -4,6 +4,7 @@ pub mod activity;
 pub mod limit;
 pub mod link;
 pub mod member;
+pub mod news;
 pub mod reading;
 pub mod replica;
 pub mod segment;

@@ -3,7 +3,16 @@ import { nextTick, ref, watch } from "vue";
 import Ago from "./Ago.vue";
 import AuthorLine from "./AuthorLine.vue";
 import Avatar from "./Avatar.vue";
-import { getPosts, type Card, type Community, type Sort, type Writing } from "./engine";
+import {
+  followMainTopic,
+  followsMainTopic,
+  getPosts,
+  type Card,
+  type Community,
+  type Sort,
+  type Writing,
+} from "./engine";
+import FollowButton from "./FollowButton.vue";
 import { useLatest } from "./latest";
 import type { Place } from "./tabs";
 import { count } from "./text";
@@ -39,8 +48,17 @@ const to = (card: Card): Place => ({ community: community.id, post: { id: card.i
         <option value="latest_reply">Latest replies</option>
         <option value="newest">Newest posts</option>
       </select>
+      <FollowButton
+        v-if="place.mainTopic"
+        class="end"
+        about="Following a main topic tells you about new posts in it"
+        :ask="() => followsMainTopic(community.id, place.mainTopic!)"
+        :choose="(follow) => followMainTopic(community.id, place.mainTopic!, follow)"
+        @changed="emit('changed')"
+      />
       <button
-        class="button go end"
+        class="button go"
+        :class="{ end: !place.mainTopic }"
         @click="emit('go', { community: community.id, mainTopic: place.mainTopic, compose: true })"
       >
         New post

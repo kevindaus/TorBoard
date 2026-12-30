@@ -1,10 +1,21 @@
 <script setup lang="ts">
-import { nextTick, reactive, ref, watch } from "vue";
+import { nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import AuthorLine from "./AuthorLine.vue";
 import Avatar from "./Avatar.vue";
 import Dialog from "./Dialog.vue";
+import FollowButton from "./FollowButton.vue";
 import EditText from "./EditText.vue";
-import { getWhole, print, write, type Community, type Entry, type Writing } from "./engine";
+import {
+  followPost,
+  followsPost,
+  getWhole,
+  markRead,
+  print,
+  write,
+  type Community,
+  type Entry,
+  type Writing,
+} from "./engine";
 import { useLatest } from "./latest";
 import Reply from "./Reply.vue";
 import type { Place } from "./tabs";
@@ -12,7 +23,12 @@ import { useTask } from "./task";
 import { count } from "./text";
 import WritingCard from "./WritingCard.vue";
 
-const { community, post } = defineProps<{ community: Community; post: string; writing: Writing[] }>();
+const { community, post, fresh } = defineProps<{
+  community: Community;
+  post: string;
+  writing: Writing[];
+  fresh: boolean;
+}>();
 const emit = defineEmits<{ go: [place: Place]; ready: []; changed: [] }>();
 /** The reply that the reader is answering. */
 const to = ref<string>();
@@ -35,6 +51,21 @@ const { data, problem } = useLatest(() => {
   return getWhole(community.id, post);
 });
 watch(data, () => nextTick(() => emit("ready")), { once: true });
+
+const ask = () => {
+  void community.records;
+  return followsPost(community.id, post);
+};
+
+/** Only what is on a window that the reader looks at counts as read. */
+async function seen() {
+  if (!fresh || !data.value || !document.hasFocus()) return;
+  await markRead(post).catch(() => {});
+  emit("changed");
+}
+watch([() => fresh, data], seen);
+onMounted(() => window.addEventListener("focus", seen));
+onUnmounted(() => window.removeEventListener("focus", seen));
 
 const { busy, problem: noPrint, run } = useTask();
 const today = () => new Date().toLocaleDateString();
@@ -68,6 +99,13 @@ const why = (entry: Entry) => entry.hidden ?? (entry.withdrawn ? "Taken back by 
           {{ data.main_topic }}
         </button>
         <span class="muted">{{ count(data.entries.length - 1, "reply", "replies") }}</span>
+        <FollowButton
+          class="end"
+          about="Following a post tells you about new replies"
+          :ask="ask"
+          :choose="(follow) => followPost(post, follow)"
+          @changed="emit('changed')"
+        />
         <button class="button print" :disabled="busy" title="Print or save as PDF" @click="run(print)">Print</button>
       </div>
       <p v-if="noPrint" role="alert">{{ noPrint.message }}</p>

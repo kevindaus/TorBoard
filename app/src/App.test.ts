@@ -1,6 +1,6 @@
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import App from "./App.vue";
 import type { Activity, Card, CommunityMap, Community, Entry, Updates, View, Ways } from "./engine";
 
@@ -14,6 +14,8 @@ const running: View = {
   connected: 1,
   communities: [],
   founding: null,
+  news: [],
+  notifications: true,
   writing: [],
 };
 const linux: Community = {
@@ -212,7 +214,7 @@ test("writes a post and a reply, and keeps drafts", async () => {
   await flushPromises();
   await app.findAll(".topics button")[1]!.trigger("click");
   await flushPromises();
-  await app.get(".end").trigger("click");
+  await app.get("main .go").trigger("click");
   await flushPromises();
   await app.get("#post-title").setValue("Hello");
   await app.get("[aria-label=Back]").trigger("click");
@@ -368,9 +370,54 @@ test("tells a new account about its daily limit", async () => {
   }));
   await app.get("nav [aria-label=Linux]").trigger("click");
   await flushPromises();
-  await app.get(".end").trigger("click");
+  await app.get("main .go").trigger("click");
   await flushPromises();
   expect(app.get(".compose").text()).toContain("3 of 10 posts left today");
+});
+
+test("shows news, follows a main topic, and marks what was opened as read", async () => {
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  const calls: unknown[] = [];
+  const news = {
+    community: linux.id,
+    post: "a",
+    title: "Post a",
+    main_topic: null,
+    replies: 2,
+    author,
+    excerpt: "Yes",
+    time,
+  };
+  let follows = false;
+  const app = await show({ communities: [linux], news: [news] }, (view) => ({
+    main_topics: () => [{ name: "Kernel", description: "", posts: 1 }],
+    posts: () => ({ cards: [], total: 0, hidden: 0 }),
+    whole: () => ({ title: "Post a", main_topic: null, entries: [entry("a"), entry("b")] }),
+    follows_post: () => true,
+    follows_main_topic: () => follows,
+    follow_main_topic: ({ name, follow }) => {
+      calls.push([name, follow]);
+      follows = follow;
+    },
+    mark_read: ({ post }) => {
+      calls.push(post);
+      view.news = [];
+    },
+  }));
+  expect(app.get(".badge").text()).toBe("1");
+  expect(app.get("main .card").text()).toContain("2 new replies in Linux");
+  await app.get("main .card").trigger("click");
+  await flushPromises();
+  expect(calls).toEqual(["a"]);
+  expect(app.find(".badge").exists()).toBe(false);
+  expect(app.get("[aria-pressed]").text()).toBe("Following");
+
+  await app.findAll(".topics button")[1]!.trigger("click");
+  await flushPromises();
+  await app.get("[aria-pressed]").trigger("click");
+  await flushPromises();
+  expect(calls[1]).toEqual(["Kernel", true]);
+  expect(app.get("[aria-pressed]").text()).toBe("Following");
 });
 
 test("prints a thread, and nothing else", async () => {

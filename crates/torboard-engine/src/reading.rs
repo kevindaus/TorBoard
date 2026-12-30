@@ -207,21 +207,21 @@ pub struct List {
     pub followed: bool,
 }
 
-fn cut(text: &str, max: usize) -> String {
+pub(crate) fn cut(text: &str, max: usize) -> String {
     match text.char_indices().nth(max) {
         Some((at, _)) => format!("{}…", text[..at].trim_end()),
         None => text.to_owned(),
     }
 }
 
-fn title(record: &Record) -> (&str, Option<&str>) {
+pub(crate) fn title(record: &Record) -> (&str, Option<&str>) {
     match &record.body {
         Body::Topic(t) => (&t.title, t.main_topic.as_deref()),
         _ => ("", None),
     }
 }
 
-fn nickname(record: &Record) -> &str {
+pub(crate) fn nickname(record: &Record) -> &str {
     match &record.body {
         Body::Topic(t) => &t.nickname,
         Body::Post(p) => &p.nickname,

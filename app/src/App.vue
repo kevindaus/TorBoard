@@ -18,6 +18,7 @@ import {
   type View,
 } from "./engine";
 import Invite from "./Invite.vue";
+import HomeNews from "./HomeNews.vue";
 import MainTopics from "./MainTopics.vue";
 import MapPage from "./MapPage.vue";
 import NewMainTopic from "./NewMainTopic.vue";
@@ -45,6 +46,8 @@ const view = ref<View>({
   communities: [],
   founding: null,
   writing: [],
+  news: [],
+  notifications: true,
 });
 const communities = computed(() => view.value.communities);
 const dialog = ref<"add" | "backup" | "invite" | "tour" | "main topic">();
@@ -201,7 +204,7 @@ onUnmounted(() => {
       <button
         class="tile home"
         :class="{ on: !open && !here.page && !here.person }"
-        aria-label="Home"
+        :aria-label="view.news.length ? `Home, ${count(view.news.length, 'post')} with news` : 'Home'"
         title="Home"
         @click="go({})"
       >
@@ -209,6 +212,7 @@ onUnmounted(() => {
           <path d="M3 5h22v13H14l-6 6v-6H3z" fill="currentColor" />
           <path class="lines" d="M8 10h12M8 14h7" stroke-width="2" />
         </svg>
+        <span v-if="view.news.length" class="badge">{{ view.news.length > 99 ? "99+" : view.news.length }}</span>
       </button>
       <hr />
       <button
@@ -373,6 +377,7 @@ onUnmounted(() => {
           v-model:release="release"
           :me="view.me"
           :folder="view.folder"
+          :notifications="view.notifications"
           @changed="refresh"
           @backup="dialog = 'backup'"
           @tour="dialog = 'tour'"
@@ -410,6 +415,7 @@ onUnmounted(() => {
           :key="`${current.key} ${here.post.id}`"
           :community="open"
           :post="here.post.id"
+          :fresh="view.news.some((n) => n.post === here.post?.id)"
           :writing="pending"
           @changed="refresh"
           @go="go"
@@ -428,6 +434,7 @@ onUnmounted(() => {
           @ready="ready"
         />
         <template v-else>
+          <HomeNews v-if="view.news.length" :news="view.news" :communities="communities" @go="go" @changed="refresh" />
           <h1>{{ communities.length ? "Your communities" : "Welcome to TorBoard" }}</h1>
           <div v-if="view.founding" class="card" role="status">
             <template v-if="view.founding.problem">

@@ -166,6 +166,10 @@ impl Replica {
         Ok(replica)
     }
 
+    pub(crate) fn me(&self) -> Option<AccountId> {
+        self.me
+    }
+
     pub fn folder(&self) -> &Folder {
         &self.folder
     }
@@ -399,7 +403,7 @@ impl Replica {
         hidden
     }
 
-    fn arrival(&self, record: &Record) -> Time {
+    pub(crate) fn arrival(&self, record: &Record) -> Time {
         let founding = || self.seen.joined.filter(|_| record.header.kind == Kind::Genesis);
         self.arrived.get(&record.id).copied().or_else(founding).unwrap_or(record.header.time)
     }

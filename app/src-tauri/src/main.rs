@@ -13,11 +13,16 @@ use engine::{Activity, Blocks, Engine, Problem, View, Ways};
 use map::Map;
 use std::{path::PathBuf, sync::Arc};
 use tauri::{Manager, RunEvent, State};
+use tauri_plugin_notification::NotificationExt;
 use torboard_core::{AccountId, RecordId};
 use torboard_engine::{
     Connect,
+    news::News,
     reading::{MainTopic, Person, Posts, Query, Whole},
 };
+
+/// More than this at once become a single one.
+const MOST_NOTIFICATIONS: usize = 3;
 
 type App<'a> = State<'a, Arc<Engine>>;
 
@@ -124,6 +129,62 @@ async fn follow_list(app: App<'_>, community: RecordId, publisher: AccountId, fo
 }
 
 #[tauri::command]
+async fn follow_post(app: App<'_>, post: RecordId, follow: bool) -> Result<(), Problem> {
+    wait(app, move |e| Ok(e.follow_post(post, follow)?)).await
+}
+
+#[tauri::command]
+async fn follow_main_topic(app: App<'_>, community: RecordId, name: String, follow: bool) -> Result<(), Problem> {
+    wait(app, move |e| Ok(e.follow_main_topic(community, &name, follow)?)).await
+}
+
+#[tauri::command]
+async fn follows_post(app: App<'_>, community: RecordId, post: RecordId) -> Result<bool, Problem> {
+    wait(app, move |e| Ok(e.follows_post(community, post)?)).await
+}
+
+#[tauri::command]
+async fn follows_main_topic(app: App<'_>, community: RecordId, name: String) -> Result<bool, Problem> {
+    Ok(app.follows_main_topic(community, &name))
+}
+
+#[tauri::command]
+async fn mark_read(app: App<'_>, post: Option<RecordId>) -> Result<(), Problem> {
+    wait(app, move |e| Ok(e.mark_read(post)?)).await
+}
+
+#[tauri::command]
+async fn notify(app: App<'_>, on: bool) -> Result<(), Problem> {
+    wait(app, move |e| Ok(e.notify(on)?)).await
+}
+
+/// Shows news as system notifications, unless the owner is looking at the app.
+fn tell(app: &tauri::AppHandle, news: &[News]) {
+    let looking = app.webview_windows().values().any(|w| w.is_focused().unwrap_or(false));
+    if looking {
+        return;
+    }
+    let show = |title: String, body: String| {
+        if let Err(error) = app.notification().builder().title(title).body(body).show() {
+            tracing::warn!(%error, "could not show a notification");
+        }
+    };
+    if news.len() > MOST_NOTIFICATIONS {
+        return show("TorBoard".into(), format!("{} posts have something new", news.len()));
+    }
+    for n in news {
+        let who = &n.author.nickname;
+        let what = match (n.replies, &n.main_topic) {
+            (0, Some(topic)) => format!("{who} posted in {topic}"),
+            (0, None) => format!("{who} posted"),
+            (1, _) => format!("{who} replied"),
+            (replies, _) => format!("{replies} new replies"),
+        };
+        show(what, n.title.clone());
+    }
+}
+
+#[tauri::command]
 async fn introduce(app: App<'_>, text: String) -> Result<(), Problem> {
     Ok(app.introduce(&text)?)
 }
@@ -220,6 +281,7 @@ fn main() {
     #[cfg(target_os = "macos")]
     let builder = builder.menu(menu);
     let app = builder
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             view,
@@ -237,6 +299,12 @@ fn main() {
             whole,
             person,
             introduce,
+            follow_post,
+            follow_main_topic,
+            follows_post,
+            follows_main_topic,
+            mark_read,
+            notify,
             blocks,
             block,
             always_show,
@@ -266,6 +334,8 @@ fn main() {
             };
             let engine = Arc::new(Engine::new(folder, Box::new(keys::System)));
             app.manage(engine.clone());
+            let (watcher, handle) = (engine.clone(), app.handle().clone());
+            tauri::async_runtime::spawn(async move { watcher.watch_news(|news| tell(&handle, news)).await });
             tauri::async_runtime::spawn(async move { engine.run(Connect::default()).await });
             Ok(())
         })
