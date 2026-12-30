@@ -20,6 +20,7 @@ import {
 import Invite from "./Invite.vue";
 import HomeNews from "./HomeNews.vue";
 import MainTopics from "./MainTopics.vue";
+import ChangeFolder from "./ChangeFolder.vue";
 import CloseChoice from "./CloseChoice.vue";
 import MapPage from "./MapPage.vue";
 import NewMainTopic from "./NewMainTopic.vue";
@@ -41,6 +42,9 @@ const view = ref<View>({
   state: "starting",
   problem: null,
   folder: "",
+  usual_folder: true,
+  can_move: false,
+  folder_missing: false,
   vpn_off: false,
   toured: true,
   me: null,
@@ -210,7 +214,14 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <SignUp v-if="view.state === 'signing_up'" :me="view.me" @changed="refresh" />
+  <SignUp
+    v-if="view.state === 'signing_up'"
+    :me="view.me"
+    :folder="view.folder"
+    :usual="view.usual_folder"
+    :can-move="view.can_move"
+    @changed="refresh"
+  />
   <template v-else>
     <nav class="rail" aria-label="Communities">
       <button
@@ -375,7 +386,8 @@ onUnmounted(() => {
         <template v-if="view.state === 'failed'">
           <h1>TorBoard could not start</h1>
           <p role="alert">{{ view.problem }}</p>
-          <p class="muted">Close the app and open it again to retry.</p>
+          <ChangeFolder v-if="view.folder_missing" :usual="view.usual_folder" missing />
+          <p v-else class="muted">Close the app and open it again to retry.</p>
         </template>
         <h1 v-else-if="view.state === 'starting'">Starting…</h1>
         <MapPage
@@ -392,6 +404,8 @@ onUnmounted(() => {
           v-model:release="release"
           :me="view.me"
           :folder="view.folder"
+          :usual="view.usual_folder"
+          :can-move="view.can_move"
           :notifications="view.notifications"
           :stay="view.stay === true"
           @changed="refresh"

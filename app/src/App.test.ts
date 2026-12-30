@@ -8,6 +8,9 @@ const running: View = {
   state: "running",
   problem: null,
   folder: "/data",
+  usual_folder: true,
+  can_move: true,
+  folder_missing: false,
   vpn_off: false,
   toured: true,
   me: { account: "k", nickname: "kevin", tag: "7f3a-9c2e-11d0-4b7c", backed_up: true, in_file: false },
@@ -741,4 +744,48 @@ test("shows a community being made, and can stop it", async () => {
   expect(app.get("main").text()).toContain("Making Cebu Coffee…");
   await press("Cancel");
   expect(app.get("main").text()).not.toContain("Making");
+});
+
+test("moves the data to another folder after asking", async () => {
+  const moved: unknown[] = [];
+  const pick = vi.fn<() => object | null>().mockReturnValueOnce(null);
+  pick.mockReturnValue({
+    picked: "/home/kim/Dropbox",
+    folder: "/home/kim/Dropbox/TorBoard",
+    filled: false,
+    synced: "Dropbox",
+  });
+  const app = await show({}, () => ({
+    starts_with_computer: () => false,
+    pick_data_folder: pick,
+    change_data_folder: (what) => void moved.push(what),
+  }));
+  await app.get("[aria-label=Settings]").trigger("click");
+  await press("Change folder");
+  expect(app.text()).toContain("Change folder");
+  await press("Change folder");
+  expect(app.text()).toContain("/home/kim/Dropbox/TorBoard");
+  expect(app.get("[role=note]").text()).toContain("copied to the internet by Dropbox");
+  expect(moved).toEqual([]);
+  await press("Move and restart");
+  expect(moved).toEqual([{ picked: "/home/kim/Dropbox", filled: false }]);
+  expect(app.text()).toContain("Starting again");
+});
+
+test("says when the data folder is gone, and can use another", async () => {
+  const moved: unknown[] = [];
+  const problem = "Your data is in /media/usb/TorBoard, and that folder is not there now.";
+  const app = await show(
+    { state: "failed", problem, folder: "/media/usb/TorBoard", usual_folder: false, folder_missing: true, me: null },
+    () => ({
+      pick_data_folder: ({ usual }) => usual && { picked: null, folder: "/data", filled: false, synced: null },
+      change_data_folder: (what) => void moved.push(what),
+    }),
+  );
+  expect(app.text()).toContain(problem);
+  expect(app.text()).toContain("Choose another folder");
+  await press("Use the usual folder");
+  expect(app.text()).toContain("without your account");
+  await press("Use it");
+  expect(moved).toEqual([{ picked: null, filled: false }]);
 });

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from "vue";
 import Avatar from "./Avatar.vue";
+import ChangeFolder from "./ChangeFolder.vue";
 import ConnectionChoice from "./ConnectionChoice.vue";
 import {
   notify,
@@ -14,7 +15,14 @@ import {
 import { useTask } from "./task";
 import UpdateChoice from "./UpdateChoice.vue";
 
-const { me } = defineProps<{ me: Me; folder: string; notifications: boolean; stay: boolean }>();
+const { me } = defineProps<{
+  me: Me;
+  folder: string;
+  usual: boolean;
+  canMove: boolean;
+  notifications: boolean;
+  stay: boolean;
+}>();
 const release = defineModel<Release | null>("release", { required: true });
 const emit = defineEmits<{ changed: []; backup: []; tour: []; blocks: [] }>();
 const { busy, problem, run } = useTask();
@@ -147,6 +155,8 @@ const copy = () =>
       <h2>Storage</h2>
       <p>Communities are saved as plain text that you can open in any editor.</p>
       <p class="mono">{{ folder }}</p>
+      <ChangeFolder v-if="canMove" :usual="usual" />
+      <p v-else class="muted">TORBOARD_HOME sets this folder, so it cannot be changed here.</p>
     </section>
     <section>
       <h2>Updates</h2>

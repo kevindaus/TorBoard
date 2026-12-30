@@ -75,6 +75,8 @@ A new account can normally post 10 times a day in a community during its first w
 ### 7. Keep a record
 
 - **Read offline.** Everything in your communities is already on your computer. **Settings** shows the folder.
+- **Choose where it is kept.** Under **Storage** in **Settings**, select **Change folder**, for example to use another drive. TorBoard moves everything and starts again. You can also choose before you create your account. Avoid folders that iCloud, Dropbox, OneDrive or Google Drive copy to the internet.
+- **Keep it running.** When you first close the window, TorBoard asks if it should go on without it, so that you still get news and others can get posts from you. Open or quit it from its icon near the clock. You can change this in **Settings**.
 - **Search** it all with Ctrl+K.
 - **Print** a thread, or save it as PDF, with Ctrl+P.
 - **Save as evidence** makes a folder with the signed originals and instructions for checking them. It is in every thread and profile, and **Evidence** under a message saves just that one.
@@ -137,7 +139,7 @@ npm run tauri dev     # try it
 npm run tauri build   # make an installer, in target/release/bundle
 ```
 
-It stays offline until you have an account and agree to go online. The account's 12 words are kept in the operating system's password store, or in a file if there is none and you allow it. Set `TORBOARD_HOME` to use another folder. If that folder has an account from the command-line tool, the app uses it.
+It stays offline until you have an account and agree to go online. The account's 12 words are kept in the operating system's password store, or in a file if there is none and you allow it. Set `TORBOARD_HOME` to use another folder, which the app then does not offer to change. If that folder has an account from the command-line tool, the app uses it.
 
 Pull requests build the app on Windows, macOS and Linux and check that it opens.
 

@@ -164,6 +164,11 @@ export interface View {
   state: "starting" | "signing_up" | "running" | "failed";
   problem: string | null;
   folder: string;
+  usual_folder: boolean;
+  /** Whether the owner can change it in the app. */
+  can_move: boolean;
+  /** The folder the owner chose is gone, perhaps with the drive it is on. */
+  folder_missing: boolean;
   /** The VPN that TorBoard keeps to is off. */
   vpn_off: boolean;
   /** The tutorial was finished or skipped. */
@@ -301,6 +306,21 @@ export type What =
 /** Gives the path of the new folder. */
 export const saveEvidence = (what: What) => invoke<string>("save_evidence", { what });
 export const showFolder = (folder: string) => invoke("show_folder", { folder });
+/** A folder the owner could keep the data in. */
+export interface Choice {
+  /** What they picked. Empty for the usual folder. */
+  picked: string | null;
+  /** The folder itself, or one inside it if it holds other things. */
+  folder: string;
+  /** It already holds TorBoard's data. */
+  filled: boolean;
+  /** The service that seems to copy it to the internet. */
+  synced: string | null;
+}
+/** Asks for a folder, or looks at the usual one. Gives nothing if the owner picked none. */
+export const pickDataFolder = (usual: boolean) => invoke<Choice | null>("pick_data_folder", { usual });
+/** The app then starts again. */
+export const changeDataFolder = ({ picked, filled }: Choice) => invoke("change_data_folder", { picked, filled });
 /** Without an answer, the window stays open. */
 export const close = (stay: boolean | null) => invoke("close", { stay });
 export const stay = (on: boolean) => invoke("stay", { on });
