@@ -109,7 +109,7 @@ class Copy:
         return sum(map(int, numbers[:2])) / 1024
 
 
-def reach(title, copies, limit=60):
+def reach(title, copies, limit=20):
     """Seconds until each copy has it. Missing ones are left out."""
     start, times, left = time.monotonic(), [], list(copies)
     while left and time.monotonic() - start < limit:
@@ -201,6 +201,7 @@ try:
     took = same(copies, 60)
     check("those that were off catch up, and pass on what they wrote", took is not None, f"{took or 0:.1f} s")
 
+    time.sleep(10)  # The ones that came back get to know others first.
     copies[0].off()
     time.sleep(3)
     rest = copies[1:]

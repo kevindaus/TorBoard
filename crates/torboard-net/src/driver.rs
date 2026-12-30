@@ -440,6 +440,7 @@ impl Driver {
     fn behaviour_event(&mut self, event: BehaviourEvent) {
         match event {
             BehaviourEvent::Identify(identify::Event::Received { peer_id, info, .. }) => self.identified(peer_id, info),
+            BehaviourEvent::Identify(event) => tracing::debug!(?event, "identify"),
             BehaviourEvent::Card(event) => self.request_event(Protocol::Card, event),
             BehaviourEvent::Sync(event) => self.request_event(Protocol::Sync, event),
             BehaviourEvent::Fetch(event) => self.request_event(Protocol::Fetch, event),

@@ -84,6 +84,9 @@ enum FetchRequest {
 /// to the second.
 const MEET_FIRST: Duration = Duration::from_secs(4);
 const MEET_EVERY: Duration = Duration::from_secs(2 * 60);
+/// How often to send records again that no other member is known to have. The
+/// network ignores a repeat within a minute.
+const RESEND_EVERY: Duration = Duration::from_secs(90);
 
 #[derive(Debug, Clone)]
 pub struct Timing {
@@ -285,6 +288,8 @@ impl Member {
         let asking = tokio::spawn(async move { member.ask_for_receipts().await });
         let member = self.clone();
         let meeting = tokio::spawn(async move { member.meet_others().await });
+        let member = self.clone();
+        let resending = tokio::spawn(async move { member.resend().await });
         while let Some(event) = incoming.recv().await {
             let member = self.clone();
             tokio::spawn(async move {
@@ -297,6 +302,7 @@ impl Member {
         syncing.abort();
         asking.abort();
         meeting.abort();
+        resending.abort();
     }
 
     fn joined(&self, community: &RecordId) -> Option<Arc<Joined>> {
@@ -402,10 +408,36 @@ impl Member {
         let mut wait = MEET_FIRST;
         loop {
             tokio::time::sleep(wait.mul_f64(rand::random_range(0.75..1.25))).await;
-            for (id, _) in self.all_open() {
-                self.network.meet(topic(&id), members_key(&id)).await;
-            }
+            self.meet().await;
             wait = (wait * 2).min(MEET_EVERY);
+        }
+    }
+
+    async fn meet(&self) {
+        for (id, _) in self.all_open() {
+            self.network.meet(topic(&id), members_key(&id)).await;
+        }
+    }
+
+    /// Sends again what got lost, such as on a connection that just broke.
+    async fn resend(&self) {
+        let mut before: HashSet<String> = HashSet::new();
+        loop {
+            tokio::time::sleep(RESEND_EVERY).await;
+            let mut now = HashSet::new();
+            for (id, joined) in self.all_open() {
+                let lines = joined.with(|r| r.unconfirmed());
+                let waiting: HashSet<_> = lock(&joined.unsent).iter().cloned().collect();
+                let mut resent = false;
+                for line in lines.iter().filter(|l| before.contains(*l) && !waiting.contains(*l)) {
+                    resent |= self.send(&id, &joined, line.clone()).await;
+                }
+                if resent {
+                    _ = self.written.send(id);
+                }
+                now.extend(lines);
+            }
+            before = now;
         }
     }
 
@@ -489,6 +521,8 @@ impl Member {
                         tracing::debug!(%peer, %error, "no first sync");
                     }
                 }
+                // The new one may know more members.
+                self.meet().await;
             }
             Incoming::Direct(_) => {}
             Incoming::Message { from, topic: name, bytes, verdict } => {
