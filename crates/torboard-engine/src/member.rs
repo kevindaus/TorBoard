@@ -16,6 +16,7 @@ use std::{
     collections::{HashMap, HashSet},
     fs::File,
     io::{Read, Seek, SeekFrom},
+    mem,
     net::SocketAddr,
     sync::{Arc, Mutex, MutexGuard},
     time::{Duration, Instant},
@@ -79,6 +80,18 @@ enum FetchRequest {
     Segment { community: RecordId, sha256: RecordId, offset: u64 },
 }
 
+/// Waits between looking for more members to connect to, growing from the first
+/// to the second.
+const MEET_FIRST: Duration = Duration::from_secs(4);
+const MEET_EVERY: Duration = Duration::from_secs(2 * 60);
+/// When to compare records after something arrived, and with how many members.
+/// Of many records sent at once, one may have missed this peer.
+const FOLLOW_UP_AFTER: Duration = Duration::from_secs(20);
+const FOLLOW_UP_WITH: usize = 2;
+/// How often to send records again that no other member is known to have. The
+/// network ignores a repeat within a minute.
+const RESEND_EVERY: Duration = Duration::from_secs(90);
+
 #[derive(Debug, Clone)]
 pub struct Timing {
     pub sync_every: Duration,
@@ -97,6 +110,10 @@ struct Joined {
     replica: Mutex<Replica>,
     links: Mutex<Links>,
     syncing: Mutex<Syncing>,
+    /// When the first live record arrived that is not followed up yet.
+    heard: Mutex<Option<Instant>>,
+    /// Lines written here that still have to be sent out.
+    unsent: Mutex<Vec<String>>,
 }
 
 #[derive(Default)]
@@ -275,6 +292,12 @@ impl Member {
         let syncing = tokio::spawn(async move { member.keep_syncing().await });
         let member = self.clone();
         let asking = tokio::spawn(async move { member.ask_for_receipts().await });
+        let member = self.clone();
+        let meeting = tokio::spawn(async move { member.meet_others().await });
+        let member = self.clone();
+        let resending = tokio::spawn(async move { member.resend().await });
+        let member = self.clone();
+        let following = tokio::spawn(async move { member.follow_up().await });
         while let Some(event) = incoming.recv().await {
             let member = self.clone();
             tokio::spawn(async move {
@@ -286,6 +309,9 @@ impl Member {
         watching.abort();
         syncing.abort();
         asking.abort();
+        meeting.abort();
+        resending.abort();
+        following.abort();
     }
 
     fn joined(&self, community: &RecordId) -> Option<Arc<Joined>> {
@@ -331,11 +357,23 @@ impl Member {
             if self.joined(&id).is_none() {
                 let replica = block_in_place(|| Replica::open(&self.home, &id, self.me))?;
                 tracing::info!(community = %id, records = replica.community.len(), "opened");
-                let joined =
-                    Joined { replica: Mutex::new(replica), links: Mutex::default(), syncing: Mutex::default() };
+                let joined = Joined {
+                    // Written while offline, perhaps.
+                    unsent: Mutex::new(replica.unconfirmed()),
+                    replica: Mutex::new(replica),
+                    links: Mutex::default(),
+                    heard: Mutex::default(),
+                    syncing: Mutex::default(),
+                };
                 lock(&self.joined).insert(id, Arc::new(joined));
                 self.network.join(topic(&id)).await;
                 self.network.advertise(members_key(&id)).await;
+            }
+        }
+        for (id, joined) in self.all_open() {
+            let unsent = mem::take(&mut *lock(&joined.unsent));
+            for line in unsent {
+                self.send(&id, &joined, line).await;
             }
         }
         for (id, joined) in self.all_joined() {
@@ -349,7 +387,7 @@ impl Member {
             let records = lines.len();
             let mut all_sent = true;
             for line in lines {
-                let sent = self.network.publish(topic(&id), line.into_bytes()).await;
+                let sent = self.send(&id, &joined, line).await;
                 tracing::info!(community = %id, sent, "new record from this computer");
                 all_sent &= sent;
             }
@@ -363,6 +401,73 @@ impl Member {
             }
         }
         Ok(())
+    }
+
+    /// Sends a line to connected members, or keeps it for later if there are none.
+    async fn send(&self, id: &RecordId, joined: &Joined, line: String) -> bool {
+        let sent = self.network.publish(topic(id), line.clone().into_bytes()).await;
+        if !sent {
+            lock(&joined.unsent).push(line);
+        }
+        sent
+    }
+
+    /// Stays connected to several members of each community, so that no single
+    /// one of them is needed.
+    async fn meet_others(&self) {
+        let mut wait = MEET_FIRST;
+        loop {
+            tokio::time::sleep(wait.mul_f64(rand::random_range(0.75..1.25))).await;
+            self.meet().await;
+            wait = (wait * 2).min(MEET_EVERY);
+        }
+    }
+
+    async fn meet(&self) {
+        for (id, _) in self.all_open() {
+            self.network.meet(topic(&id), members_key(&id)).await;
+        }
+    }
+
+    async fn follow_up(&self) {
+        loop {
+            tokio::time::sleep(Duration::from_secs(5).mul_f64(rand::random_range(0.75..1.25))).await;
+            for (id, joined) in self.all_open() {
+                if lock(&joined.heard).take_if(|t| t.elapsed() >= FOLLOW_UP_AFTER).is_none() {
+                    continue;
+                }
+                let peers: HashSet<_> = self.network.connections().await.into_iter().map(|c| c.peer).collect();
+                let chosen = peers.into_iter().choose_multiple(&mut rand::rng(), FOLLOW_UP_WITH);
+                for peer in chosen {
+                    // Fails when the peer is not a member of this community.
+                    if let Err(error) = self.sync(&id, peer).await {
+                        tracing::debug!(%peer, %error, "nothing to compare");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Sends again what got lost, such as on a connection that just broke.
+    async fn resend(&self) {
+        let mut before: HashSet<String> = HashSet::new();
+        loop {
+            tokio::time::sleep(RESEND_EVERY).await;
+            let mut now = HashSet::new();
+            for (id, joined) in self.all_open() {
+                let lines = joined.with(|r| r.unconfirmed());
+                let waiting: HashSet<_> = lock(&joined.unsent).iter().cloned().collect();
+                let mut resent = false;
+                for line in lines.iter().filter(|l| before.contains(*l) && !waiting.contains(*l)) {
+                    resent |= self.send(&id, &joined, line.clone()).await;
+                }
+                if resent {
+                    _ = self.written.send(id);
+                }
+                now.extend(lines);
+            }
+            before = now;
+        }
     }
 
     async fn keep_syncing(&self) {
@@ -445,6 +550,8 @@ impl Member {
                         tracing::debug!(%peer, %error, "no first sync");
                     }
                 }
+                // The new one may know more members.
+                self.meet().await;
             }
             Incoming::Direct(_) => {}
             Incoming::Message { from, topic: name, bytes, verdict } => {
@@ -476,9 +583,12 @@ impl Member {
             let now = Time::now();
             match replica.receive(&[line.to_owned()], now) {
                 Ok(received) if !received.bad.is_empty() => Verdict::Reject,
-                Ok(received) if received.added.iter().any(|r| r.line == line && replica.passes_on(r, now)) => {
+                Ok(received) if replica.spreads(&received, line, now) => {
                     tracing::info!("new record, passed on");
-                    self.log.note(What::Arrived { community, records: received.added.len() }, now);
+                    if !received.added.is_empty() {
+                        lock(&joined.heard).get_or_insert_with(Instant::now);
+                        self.log.note(What::Arrived { community, records: received.added.len() }, now);
+                    }
                     Verdict::Accept
                 }
                 Ok(_) => Verdict::Ignore,

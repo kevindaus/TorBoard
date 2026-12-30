@@ -36,3 +36,4 @@ opt-level = 2
 librqbit-tracker-comms = { path = "vendor/librqbit-tracker-comms" }
 libp2p-quic = { path = "vendor/libp2p-quic" }
 libp2p-mdns = { path = "vendor/libp2p-mdns" }
+libp2p-gossipsub = { path = "vendor/libp2p-gossipsub" }

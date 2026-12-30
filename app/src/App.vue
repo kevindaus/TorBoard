@@ -20,6 +20,7 @@ import {
 import Invite from "./Invite.vue";
 import HomeNews from "./HomeNews.vue";
 import MainTopics from "./MainTopics.vue";
+import CloseChoice from "./CloseChoice.vue";
 import MapPage from "./MapPage.vue";
 import NewMainTopic from "./NewMainTopic.vue";
 import NewPost from "./NewPost.vue";
@@ -49,6 +50,8 @@ const view = ref<View>({
   writing: [],
   news: [],
   notifications: true,
+  stay: null,
+  closing: false,
 });
 const communities = computed(() => view.value.communities);
 const dialog = ref<"add" | "backup" | "invite" | "tour" | "main topic" | "search">();
@@ -390,6 +393,7 @@ onUnmounted(() => {
           :me="view.me"
           :folder="view.folder"
           :notifications="view.notifications"
+          :stay="view.stay === true"
           @changed="refresh"
           @backup="dialog = 'backup'"
           @tour="dialog = 'tour'"
@@ -487,6 +491,7 @@ onUnmounted(() => {
     </div>
 
     <Tour v-if="dialog === 'tour'" :shortcut="shortcut" @done="toured" />
+    <CloseChoice v-if="view.closing" @done="refresh" />
     <SearchBox
       v-if="dialog === 'search'"
       :communities="communities"

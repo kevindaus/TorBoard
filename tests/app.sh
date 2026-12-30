@@ -11,6 +11,7 @@ log=$folder/app.log
 mkdir "$folder/data"
 printf '%064d\n' 7 >"$folder/data/account.key"
 echo '{"online": true}' >"$folder/data/app.json"
+"$app" --try-puzzle || { echo "failed: the app cannot solve the posting puzzle here"; exit 1; }
 TORBOARD_HOME=$folder/data "$app" 2>"$log" &
 pid=$!
 trap 'kill $pid 2>/dev/null || true' EXIT

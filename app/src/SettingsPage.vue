@@ -1,12 +1,20 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { onMounted, ref } from "vue";
 import Avatar from "./Avatar.vue";
 import ConnectionChoice from "./ConnectionChoice.vue";
-import { notify, rename, type Me, type Release } from "./engine";
+import {
+  notify,
+  rename,
+  startsWithComputer,
+  startWithComputer,
+  stay as setStay,
+  type Me,
+  type Release,
+} from "./engine";
 import { useTask } from "./task";
 import UpdateChoice from "./UpdateChoice.vue";
 
-const { me } = defineProps<{ me: Me; folder: string; notifications: boolean }>();
+const { me } = defineProps<{ me: Me; folder: string; notifications: boolean; stay: boolean }>();
 const release = defineModel<Release | null>("release", { required: true });
 const emit = defineEmits<{ changed: []; backup: []; tour: []; blocks: [] }>();
 const { busy, problem, run } = useTask();
@@ -25,6 +33,18 @@ const choose = (on: boolean) =>
   run(async () => {
     await notify(on);
     emit("changed");
+  });
+const chooseStay = (on: boolean) =>
+  run(async () => {
+    await setStay(on);
+    emit("changed");
+  });
+const starts = ref(false);
+const askStarts = async () => (starts.value = await startsWithComputer());
+onMounted(() => askStarts().catch(() => {}));
+const chooseStart = (on: boolean) =>
+  run(async () => {
+    await startWithComputer(on).finally(askStarts);
   });
 const copy = () =>
   run(async () => {
@@ -77,6 +97,31 @@ const copy = () =>
       <ConnectionChoice @changed="emit('changed')" />
     </section>
     <section>
+      <h2>In the background</h2>
+      <label class="check">
+        <input
+          type="checkbox"
+          :checked="stay"
+          :disabled="busy"
+          @change="chooseStay(($event.target as HTMLInputElement).checked)"
+        />
+        Keep running when I close the window
+      </label>
+      <label class="check">
+        <input
+          type="checkbox"
+          :checked="starts"
+          :disabled="busy"
+          @change="chooseStart(($event.target as HTMLInputElement).checked)"
+        />
+        Start TorBoard when I sign in to this computer
+      </label>
+      <p class="muted">
+        TorBoard then goes on receiving and sharing posts. Open or quit it from its icon near the clock, or start it
+        again to see its window.
+      </p>
+    </section>
+    <section>
       <h2>Notifications</h2>
       <label class="check">
         <input
@@ -88,7 +133,7 @@ const copy = () =>
         Notify me about news while I use other programs
       </label>
       <p class="muted">
-        You get news from posts you wrote in, and from posts and main topics you follow. TorBoard has to be open.
+        You get news from posts you wrote in, and from posts and main topics you follow. TorBoard has to be running.
       </p>
     </section>
     <section>

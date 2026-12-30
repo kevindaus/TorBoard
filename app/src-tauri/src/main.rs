@@ -9,11 +9,20 @@ mod updates;
 mod vpn;
 
 use draft::Draft;
-use engine::{Activity, Blocks, Engine, Problem, View, Ways};
+use engine::{Activity, Blocks, Closing, Engine, Problem, View, Ways};
 use map::Map;
-use std::{path::PathBuf, sync::Arc};
-use tauri::{Manager, RunEvent, State};
+use std::{
+    path::PathBuf,
+    sync::{Arc, atomic::AtomicBool},
+};
+use tauri::{
+    AppHandle, Manager, RunEvent, State, WindowEvent,
+    menu::MenuBuilder,
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+};
+use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_notification::NotificationExt;
+use torboard_core::work;
 use torboard_core::{AccountId, RecordId};
 use torboard_engine::{
     Connect,
@@ -25,6 +34,13 @@ use torboard_engine::{
 
 /// More than this at once become a single one.
 const MOST_NOTIFICATIONS: usize = 3;
+
+/// Given when the computer starts TorBoard, which then shows no window.
+const IN_BACKGROUND: &str = "--background";
+
+/// Solves and checks one posting puzzle, then exits. The puzzle runs code made
+/// on the spot, which a system may only refuse in the finished, signed app.
+const TRY_PUZZLE: &str = "--try-puzzle";
 
 type App<'a> = State<'a, Arc<Engine>>;
 
@@ -254,7 +270,7 @@ async fn finish_tour(app: App<'_>) -> Result<(), Problem> {
 }
 
 #[tauri::command]
-async fn save_evidence(handle: tauri::AppHandle, app: App<'_>, what: What) -> Result<PathBuf, Problem> {
+async fn save_evidence(handle: AppHandle, app: App<'_>, what: What) -> Result<PathBuf, Problem> {
     let path = handle.path();
     // Not every Linux system names a folder for downloads.
     let folder = path.download_dir().or_else(|_| path.home_dir()).map_err(anyhow::Error::from)?;
@@ -270,6 +286,78 @@ async fn show_folder(folder: PathBuf) -> Result<(), Problem> {
             message: "This computer could not open the folder. You can find it yourself.".into(),
         }
     })
+}
+
+/// Answers whether to go on without the window. `None` keeps it open.
+#[tauri::command]
+async fn close(handle: AppHandle, app: App<'_>, stay: Option<bool>) -> Result<(), Problem> {
+    let Some(stay) = stay else {
+        app.keep_open();
+        return Ok(());
+    };
+    wait(app, move |e| Ok(e.stay(stay)?)).await?;
+    if stay {
+        hide(&handle)
+    } else {
+        handle.exit(0)
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn stay(app: App<'_>, on: bool) -> Result<(), Problem> {
+    wait(app, move |e| Ok(e.stay(on)?)).await
+}
+
+#[tauri::command]
+async fn starts_with_computer(handle: AppHandle) -> Result<bool, Problem> {
+    Ok(handle.autolaunch().is_enabled().map_err(anyhow::Error::from)?)
+}
+
+#[tauri::command]
+async fn start_with_computer(handle: AppHandle, on: bool) -> Result<(), Problem> {
+    let start = handle.autolaunch();
+    Ok(if on { start.enable() } else { start.disable() }.map_err(anyhow::Error::from)?)
+}
+
+fn show(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        _ = window.show();
+        _ = window.unminimize();
+        _ = window.set_focus();
+    }
+}
+
+fn hide(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        _ = window.hide();
+    }
+}
+
+/// An icon near the clock. Some Linux desktops have no place for one, and
+/// there starting TorBoard again shows the window.
+fn add_icon(app: &tauri::App) -> tauri::Result<()> {
+    let menu = MenuBuilder::new(app).text("open", "Open TorBoard").text("quit", "Quit TorBoard").build()?;
+    let icon = TrayIconBuilder::new()
+        .tooltip("TorBoard")
+        .menu(&menu)
+        .show_menu_on_left_click(cfg!(not(windows)))
+        .on_menu_event(|app, event| if event.id() == "open" { show(app) } else { app.exit(0) })
+        .on_tray_icon_event(|icon, event| {
+            let click = matches!(
+                event,
+                TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. }
+            );
+            if cfg!(windows) && click {
+                show(icon.app_handle());
+            }
+        });
+    match app.default_window_icon() {
+        Some(image) => icon.icon(image.clone()),
+        None => icon,
+    }
+    .build(app)?;
+    Ok(())
 }
 
 /// `window.print()` does nothing in a Mac app.
@@ -302,11 +390,28 @@ fn main() {
     let filter = tracing_subscriber::EnvFilter::try_from_env("TORBOARD_LOG")
         .unwrap_or_else(|_| "error,torboard_engine=info,torboard_app=info".into());
     tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).with_ansi(false).init();
+    if std::env::args().any(|a| a == TRY_PUZZLE) {
+        let work = work::solve(b"try", 8, &AtomicBool::new(false)).expect("nothing cancels it");
+        work::verify(b"try", &work, 8).expect("a solved puzzle passes");
+        return;
+    }
 
     let builder = tauri::Builder::default();
     #[cfg(target_os = "macos")]
     let builder = builder.menu(menu);
+    // A second start shows the window of the first. With a folder of its own, a
+    // copy is separate.
+    let builder = if std::env::var_os("TORBOARD_HOME").is_some() {
+        builder
+    } else {
+        builder.plugin(tauri_plugin_single_instance::init(|app, arguments, _| {
+            if !arguments.iter().any(|a| a == IN_BACKGROUND) {
+                show(app);
+            }
+        }))
+    };
     let app = builder
+        .plugin(tauri_plugin_autostart::Builder::new().arg(IN_BACKGROUND).build())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
@@ -347,6 +452,10 @@ fn main() {
             ways,
             keep_to,
             print,
+            close,
+            stay,
+            starts_with_computer,
+            start_with_computer,
             save_evidence,
             show_folder,
             finish_tour,
@@ -366,14 +475,35 @@ fn main() {
             let (watcher, handle) = (engine.clone(), app.handle().clone());
             tauri::async_runtime::spawn(async move { watcher.watch_news(|news| tell(&handle, news)).await });
             tauri::async_runtime::spawn(async move { engine.run(Connect::default()).await });
+            if let Err(error) = add_icon(app) {
+                tracing::warn!(%error, "no icon near the clock");
+            }
+            if !std::env::args().any(|a| a == IN_BACKGROUND) {
+                show(app.handle());
+            }
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let app = window.app_handle();
+                match app.state::<Arc<Engine>>().close() {
+                    Closing::Quit => return,
+                    Closing::Hide => hide(app),
+                    Closing::Ask => {}
+                }
+                api.prevent_close();
+            }
         })
         .build(tauri::generate_context!())
         .expect("the app's own settings are valid");
-    app.run(|app, event| {
-        if let RunEvent::Exit = event {
+    app.run(|app, event| match event {
+        RunEvent::Exit => {
             let engine = app.state::<Arc<Engine>>();
             tauri::async_runtime::block_on(engine.stop());
         }
+        // Its icon in the Dock was clicked.
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen { .. } => show(app),
+        _ => {}
     });
 }
