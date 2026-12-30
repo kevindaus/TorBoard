@@ -3,6 +3,7 @@ use crate::{
     codec::{self, Bytes},
     door::Door,
     home_of,
+    listings::{LISTED_FOR, Listings, MAX_LISTINGS, MAX_PER_KEY, most_crowded},
 };
 use anyhow::{Result, anyhow};
 use futures::{StreamExt, stream::FuturesUnordered};
@@ -11,7 +12,8 @@ use libp2p::{
     connection_limits::{self, ConnectionLimits},
     dcutr, gossipsub, identify,
     identity::Keypair,
-    kad, mdns,
+    kad::{self, store::RecordStore},
+    mdns,
     multiaddr::Protocol as Part,
     noise, relay,
     request_response::{self, OutboundRequestId, ProtocolSupport, ResponseChannel},
@@ -21,9 +23,9 @@ use libp2p::{
 use std::{
     collections::{HashMap, HashSet},
     future::Future,
-    net::{IpAddr, Ipv4Addr, Ipv6Addr},
+    net::IpAddr,
     pin::Pin,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::sync::{mpsc, oneshot};
 
@@ -102,6 +104,8 @@ pub struct Driver {
     visitors: HashSet<ConnectionId>,
     relays: HashSet<PeerId>,
     advertised: HashSet<Vec<u8>>,
+    /// Held for others.
+    listings: Listings<kad::RecordKey, PeerId>,
     /// The listings others hold are missing or out of date.
     listings_stale: bool,
     outside: FuturesUnordered<Pin<Box<dyn Future<Output = Done> + Send>>>,
@@ -124,31 +128,6 @@ pub(crate) fn ip_of(address: &Multiaddr) -> Option<IpAddr> {
         Part::Ip6(ip) => Some(ip.into()),
         _ => None,
     })
-}
-
-/// Homes that are close to each other on the internet, and so more likely to
-/// have the same owner.
-fn neighbourhood(ip: IpAddr) -> IpAddr {
-    match home_of(ip) {
-        IpAddr::V4(ip) => Ipv4Addr::from_bits(ip.to_bits() >> 16 << 16).into(),
-        IpAddr::V6(ip) => Ipv6Addr::from_bits(ip.to_bits() >> 96 << 96).into(),
-    }
-}
-
-/// The newest connection from the most crowded home, or among equal ones the
-/// most crowded neighbourhood. Relayed ones count as one home, since nothing
-/// more is known about them, but only a quarter: many may be honest.
-fn most_crowded<Id: Ord + Copy>(places: &[(Id, Option<IpAddr>)]) -> Option<Id> {
-    let mut homes = HashMap::<_, usize>::new();
-    let mut neighbourhoods = HashMap::<_, usize>::new();
-    for (_, ip) in places {
-        *homes.entry(ip.map(home_of)).or_default() += 1;
-        *neighbourhoods.entry(ip.map(neighbourhood)).or_default() += 1;
-    }
-    let share = |ip: Option<IpAddr>, count: usize| if ip.is_some() { count } else { count.div_ceil(4) };
-    let crowd =
-        |ip: Option<IpAddr>| (share(ip, homes[&ip.map(home_of)]), share(ip, neighbourhoods[&ip.map(neighbourhood)]));
-    places.iter().max_by_key(|(id, ip)| (crowd(*ip), *id)).map(|(id, _)| *id)
 }
 
 /// The library's defaults expect a steady stream of messages and lower the score
@@ -180,7 +159,17 @@ fn behaviour(
 
     let mut kad_config = kad::Config::new(KAD);
     kad_config.set_query_timeout(Duration::from_secs(20));
-    let mut kad = kad::Behaviour::with_config(me, kad::store::MemoryStore::new(me), kad_config);
+    kad_config.set_provider_record_ttl(Some(LISTED_FOR));
+    // Listings are checked first. Other records are not used, so none are held.
+    kad_config.set_record_filtering(kad::StoreInserts::FilterBoth);
+    // Some room for this peer's own listings, which are not counted.
+    let store = kad::store::MemoryStoreConfig {
+        max_records: 0,
+        max_provided_keys: MAX_LISTINGS + 1000,
+        max_providers_per_key: MAX_PER_KEY + 1,
+        ..Default::default()
+    };
+    let mut kad = kad::Behaviour::with_config(me, kad::store::MemoryStore::with_config(me, store), kad_config);
     // Only peers that others can reach should hold the shared index.
     kad.set_mode(Some(if public { kad::Mode::Server } else { kad::Mode::Client }));
 
@@ -286,6 +275,7 @@ impl Driver {
             visitors: HashSet::new(),
             relays: HashSet::new(),
             advertised: HashSet::new(),
+            listings: Listings::new(),
             listings_stale: false,
             outside: FuturesUnordered::new(),
         })
@@ -386,7 +376,9 @@ impl Driver {
             Command::Meet { topic, key } => {
                 let topic = gossipsub::IdentTopic::new(topic).hash();
                 let gossip = &self.swarm.behaviour().gossip;
-                let connected = gossip.all_peers().filter(|(_, topics)| topics.contains(&&topic)).count();
+                let members = gossip.all_peers().filter(|(_, topics)| topics.contains(&&topic));
+                // Several from one home may be one person who shows only what they like.
+                let connected = members.map(|(peer, _)| self.sender(*peer).source()).collect::<HashSet<_>>().len();
                 if connected < MEMBERS_WANTED {
                     let id = self.swarm.behaviour_mut().kad.get_providers(key.into());
                     self.meetings.insert(id, MEMBERS_WANTED - connected);
@@ -564,6 +556,19 @@ impl Driver {
                     _ = reply.send(found.into_iter().collect());
                 }
             }
+            BehaviourEvent::Kad(kad::Event::InboundRequest {
+                request: kad::InboundRequest::AddProvider { record: Some(listing) },
+            }) => {
+                let ip = self.sender(listing.provider).ip;
+                let (hold, dropped) = self.listings.admit(&listing.key, listing.provider, ip, Instant::now());
+                let store = self.swarm.behaviour_mut().kad.store_mut();
+                for (key, peer) in dropped {
+                    store.remove_provider(&key, &peer);
+                }
+                if hold && let Err(error) = store.add_provider(listing) {
+                    tracing::debug!(%error, "could not hold a listing");
+                }
+            }
             BehaviourEvent::Kad(kad::Event::RoutingUpdated { is_new_peer: true, .. }) => self.listings_stale = true,
             BehaviourEvent::Mdns(mdns::Event::Discovered(found)) => {
                 for (peer, address) in found {
@@ -648,29 +653,5 @@ impl Driver {
         if self.incoming.try_send(incoming).is_err() {
             tracing::warn!("too busy, dropped a message");
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn places(ips: &[&str]) -> Vec<(usize, Option<IpAddr>)> {
-        ips.iter().map(|ip| ip.parse().ok()).enumerate().collect()
-    }
-
-    #[test]
-    fn the_crowd_makes_room_first() {
-        let chosen = |ips: &[&str]| most_crowded(&places(ips));
-        assert_eq!(chosen(&[]), None);
-        // Most from one home, and the newest of those.
-        assert_eq!(chosen(&["10.0.0.1", "10.0.0.2", "10.0.0.2", "10.0.0.3"]), Some(2));
-        // Equal homes, but two are close to each other.
-        assert_eq!(chosen(&["10.1.0.1", "10.2.0.1", "10.2.7.1", "10.3.0.1"]), Some(2));
-        // One IPv6 home can use many addresses.
-        assert_eq!(chosen(&["2001:db8::1", "2001:db8::2", "10.0.0.1"]), Some(1));
-        // Four relayed ones weigh as much as one that is not.
-        assert_eq!(chosen(&["10.0.0.1", "10.0.0.1", "relay", "relay", "relay", "relay"]), Some(1));
-        assert_eq!(chosen(&["10.0.0.1", "relay", "relay", "relay", "relay", "relay"]), Some(5));
     }
 }

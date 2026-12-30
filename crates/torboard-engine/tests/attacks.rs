@@ -15,10 +15,17 @@ use torboard_net::{Address, Incoming, Network, Options, Protocol};
 use torboard_store::Home;
 
 fn start(number: u8) -> (Network, mpsc::Receiver<Incoming>) {
+    start_as([number; 32], number, vec![])
+}
+
+fn start_as(key: [u8; 32], number: u8, public: Vec<Address>) -> (Network, mpsc::Receiver<Incoming>) {
     // Each its own computer, as far as limits go. Only Linux has these ready.
     let last = if cfg!(target_os = "linux") { number } else { 1 };
-    let listen = vec![format!("/ip4/127.0.0.{last}/udp/0/quic-v1").parse().unwrap()];
-    let options = Options { key: [number; 32], listen, public: vec![], local_discovery: false, device: None };
+    let listen = match &public[..] {
+        [] => vec![format!("/ip4/127.0.0.{last}/udp/0/quic-v1").parse().unwrap()],
+        known => known.to_vec(),
+    };
+    let options = Options { key, listen, public, local_discovery: false, device: None };
     Network::start(options).unwrap()
 }
 
@@ -76,7 +83,14 @@ fn place(genesis: Option<&str>) -> Place {
 }
 
 async fn run(place: &Place, number: u8, timing: Timing) -> Arc<Member> {
-    let (network, incoming) = start(number);
+    run_on(place, start(number), timing).await
+}
+
+async fn run_on(
+    place: &Place,
+    (network, incoming): (Network, mpsc::Receiver<Incoming>),
+    timing: Timing,
+) -> Arc<Member> {
     let member = Arc::new(Member::new(place.home.clone(), Some(place.account.id()), network, None, timing));
     member.load().await.unwrap();
     tokio::spawn(member.clone().run(incoming));
@@ -199,4 +213,56 @@ async fn a_flood_of_posts_leaves_room_for_others() {
     println!("came after {:?}, among {spam}", began.elapsed());
     assert!(!flooding.is_finished() && spam < 600, "{spam} came through");
     flooding.abort();
+}
+
+/// Many names, all listed as members of a community, that never answer.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn false_members_do_not_hide_the_real_ones() {
+    // Holds the listings, and is not a member itself.
+    let at: Address = "/ip4/127.0.0.20/udp/47120/quic-v1".parse().unwrap();
+    let nobody = place(None);
+    let _hub = run_on(&nobody, start_as([20; 32], 20, vec![at.clone()]), Timing::default()).await;
+
+    let kevin = place(None);
+    let key = torboard_core::id::hash("torboard/1/members", &kevin.community.0).to_vec();
+    let mut false_members = Vec::new();
+    for n in 0..30u8 {
+        let mut secret = [21; 32];
+        secret[0] = n;
+        // From two homes, and always one that can be reached.
+        let home = 21 + n % 2;
+        let public = format!("/ip4/127.0.0.{home}/udp/{}/quic-v1", 47130 + u16::from(n)).parse().unwrap();
+        let (network, mut asked) = start_as(secret, home, vec![public]);
+        tokio::spawn(async move {
+            let mut kept = Vec::new();
+            while let Some(event) = asked.recv().await {
+                kept.push(event);
+            }
+        });
+        network.dial(at.clone()).await.unwrap();
+        network.advertise(key.clone()).await;
+        false_members.push(network);
+    }
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let (looking, _) = start(24);
+    looking.dial(at.clone()).await.unwrap();
+    // Until both have said what they can do.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(looking.find(key).await.len() >= 15, "the false listings did not arrive");
+
+    let real = "/ip4/127.0.0.23/udp/47123/quic-v1".parse().unwrap();
+    let member = run_on(&kevin, start_as([23; 32], 23, vec![real]), Timing::default()).await;
+    member.network().dial(at.clone()).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(5)).await;
+
+    let friend = place(None);
+    let newcomer = run(&friend, 25, Timing::default()).await;
+    newcomer.network().dial(at.clone()).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let began = Instant::now();
+    newcomer.join(&kevin.community, &[at]).await.unwrap();
+    println!("joined after {:?}", began.elapsed());
+    assert!(began.elapsed() < Duration::from_secs(8), "took {:?}", began.elapsed());
+    assert_eq!(newcomer.read(&kevin.community, |r| r.community.len()).unwrap(), 1);
 }
