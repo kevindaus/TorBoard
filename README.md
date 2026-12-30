@@ -2,9 +2,100 @@
 
 A forum with no server. A community is a set of small signed text records that every member keeps a copy of. Nobody owns or moderates it, and each person decides what they see.
 
-This is a prototype: a command-line tool that proves the risky parts, and the first version of a desktop app. **It is not ready for real use.** Its formats can still change, and other peers can see your IP address.
+**It is not ready for real use.** This is an early version of a desktop app, with a command-line tool that proves the risky parts. Its formats can still change, and other members can see your IP address.
 
-## Try it
+![The same post open on two computers. Each shows that its own message has reached the other.](docs/two-computers.png)
+
+[Philosophy](#philosophy) · [Tutorial](#tutorial) · [Command-line tool](#the-command-line-tool) · [Build the app](#build-the-desktop-app) · [Known gaps](#known-gaps)
+
+## Philosophy
+
+Most forums live on somebody's server. Whoever runs it pays the bill, decides what may be said, and can switch it off. TorBoard removes the server, so that no one holds that power and no one carries that cost.
+
+- **Nobody is in charge.** A community has no owner and no moderators. Whoever starts one gets no special powers over it.
+- **No gatekeeper and no political filter.** You need no email address, phone number or permission to join. The project does not decide which opinions are acceptable.
+- **You choose what you see.** You can block an account, or follow a block list kept by someone you trust. That changes what your computer shows, stores and passes on. It removes nothing for everyone else.
+- **Freedom comes with accountability.** Every post is signed with its author's key. Nicknames can change, but the key behind them does not. Edits keep the original, and taking a post back does not erase other people's copies.
+- **The record belongs to everyone.** Posts are plain text that a simple editor can open. If someone does harm with their words, anyone can save them as evidence and check it without TorBoard.
+- **Slow is fine, tampered with is not.** A post may take a while to reach everyone. Each computer checks its signature before accepting it, so nobody can alter it or add to it on the way.
+- **Honest about the limits.** TorBoard does not make you anonymous. Members connect directly and can see each other's IP addresses, unless they use a VPN. A signature proves which key wrote something, not which person.
+
+Posts are text only for now. Sharing files comes later, once there is a sound way to block known child abuse material from the start.
+
+One day this could also serve open science: colleagues exchanging ideas and data with no server to run and no cloud account to open. That is a hope, not a feature yet.
+
+## Tutorial
+
+This takes you from nothing to your first conversation. You need two people, each with TorBoard on their own computer.
+
+### 1. Get the app
+
+There is no release yet. You can [build the app yourself](#build-the-desktop-app), or download a test build:
+
+1. Sign in to GitHub and open the [latest successful builds](https://github.com/kevindaus/TorBoard/actions/workflows/app.yml?query=is%3Asuccess).
+2. Choose the newest one and download `TorBoard-Windows`, `TorBoard-macOS` (Apple silicon only) or `TorBoard-Linux` at the bottom of its page.
+3. Unzip it and open the installer inside. Windows and macOS will warn you, because test builds are not signed.
+
+### 2. Create your account
+
+1. Type a nickname and select **Create account**. The account is a secret key made on your computer. There is no password.
+2. Write down the 12 words on paper. They are the only way back into your account if you lose this computer, and anyone who has them can post as you.
+3. Choose how to connect. Other members can see your IP address, so turn on a VPN first if you mind that. On Linux, TorBoard can also refuse to connect without the VPN.
+4. Select **Continue and go online**. A short tour then shows you around the window.
+
+Next to your nickname is a tag such as `13a5-48f8-7a1f-b46c`. Anyone can copy your nickname, but not your tag.
+
+### 3. Join or create a community
+
+Press **+** on the left.
+
+- **To join**, paste a link from a member. Their TorBoard has to be open at that moment.
+- **To create**, give it a name and a description. Neither can ever be changed. Your computer then works for about 5 minutes, sometimes 15, which stops spammers from making thousands.
+
+### 4. Invite someone
+
+Open the community, select **Invite people** and send them the link. Keep TorBoard open until they have joined. The link contains your IP address, so send it only to people who may know it.
+
+If they cannot join, your two routers may be refusing to connect directly. That is a [known weak point](#test-between-two-homes) for now.
+
+### 5. Write your first post
+
+1. Select **New post**, then add a title and your text. A main topic is optional, and any member can add one with **+ Add a main topic**.
+2. Select **Post**. Your first post in a community takes about 5 minutes of computing, sometimes 15. Later ones take seconds. You can keep reading meanwhile, and it carries on if you restart the app.
+3. Watch the line under your post. **On 1 other computer** means that somebody else now has a copy.
+
+A new account can normally post 10 times a day in a community during its first week there, counting replies and edits.
+
+### 6. Decide what you see
+
+- **Block someone:** select their name, then **Block**. Only you stop seeing them, and nobody is told.
+- **Follow a block list:** go to **Settings**, then **Blocked accounts and lists**.
+- **Follow a post or main topic:** open it and select **Follow**. News then appears on Home.
+
+### 7. Keep a record
+
+- **Read offline.** Everything in your communities is already on your computer. **Settings** shows the folder.
+- **Search** it all with Ctrl+K.
+- **Print** a thread, or save it as PDF, with Ctrl+P.
+- **Save as evidence** makes a folder with the signed originals and instructions for checking them. It is in every thread and profile, and **Evidence** under a message saves just that one.
+
+### Good to know
+
+- You can edit a post or take it back, but others can still open the first version. Do not post anything you may need to erase.
+- Posts travel only while members are online. If everyone else's computer is off, yours wait.
+- Use an account on one computer at a time.
+
+| Shortcut (⌘ instead of Ctrl on a Mac) | |
+|---|---|
+| Ctrl+K | Search |
+| Ctrl+T, Ctrl+W | New tab, close tab |
+| Ctrl+Shift+T | Reopen the last closed tab |
+| Ctrl+Tab, Ctrl+Shift+Tab (Ctrl on a Mac too) | Next tab, previous tab |
+| Alt+←, Alt+→ (⌘[, ⌘] on a Mac) | Back, forward |
+| Ctrl+P | Print the thread, or save it as PDF |
+| Ctrl+1 to Ctrl+8, Ctrl+9 | That tab, the last tab |
+
+## The command-line tool
 
 You need [Rust](https://rustup.rs) 1.100 or newer.
 
@@ -32,30 +123,21 @@ Creating a community takes about 5 minutes of computing, and so does an account'
 
 Everything is stored in `torboard-data` as plain text, apart from `account.key`, which must stay secret. The command-line tool keeps that key in an ordinary file. The desktop app uses the operating system's password store.
 
-## The desktop app
+## Build the desktop app
 
-The `app` folder holds the start of the desktop app. It runs the same engine as the command-line tool. You can create or restore an account, create, join and invite people to communities, and read them, also without internet. A map shows the communities that members have linked to, and an activity page shows what is being copied. Settings can limit the app to a VPN, on Linux only so far. A thread can be printed or saved as PDF, and a short tutorial greets newcomers. You can add main topics, write posts and reply. Signing each one takes a few seconds of computing, and minutes for the first one in a community. It goes on after a restart. Your own posts show how many other computers are known to hold them. You can edit them or take them back. Selecting a name opens a profile with everything that account has posted in your communities, and you can block it there. You can also publish a block list or follow one by another member. Home shows what is new in the posts and main topics you follow, and system notifications do too. A search opens over any page and finds posts, replies, people, main topics and communities on your computer. A post, a thread or everything an account signed can be saved as evidence, in a folder that anyone can check without TorBoard. New accounts see how many posts they have left today.
+The `app` folder holds the desktop app. It runs the same engine as the command-line tool.
 
 You need Rust, [Node.js](https://nodejs.org) 22 or newer, and [what Tauri needs](https://v2.tauri.app/start/prerequisites/) on your operating system.
 
 ```sh
-cd app
+git clone https://github.com/kevindaus/TorBoard
+cd TorBoard/app
 npm ci
 npm run tauri dev     # try it
 npm run tauri build   # make an installer, in target/release/bundle
 ```
 
 It stays offline until you have an account and agree to go online. The account's 12 words are kept in the operating system's password store, or in a file if there is none and you allow it. Set `TORBOARD_HOME` to use another folder. If that folder has an account from the command-line tool, the app uses it.
-
-| Shortcut (⌘ instead of Ctrl on a Mac) | |
-|---|---|
-| Ctrl+K | Search |
-| Ctrl+T, Ctrl+W | New tab, close tab |
-| Ctrl+Shift+T | Reopen the last closed tab |
-| Ctrl+Tab, Ctrl+Shift+Tab (Ctrl on a Mac too) | Next tab, previous tab |
-| Alt+←, Alt+→ (⌘[, ⌘] on a Mac) | Back, forward |
-| Ctrl+P | Print the thread, or save it as PDF |
-| Ctrl+1 to Ctrl+8, Ctrl+9 | That tab, the last tab |
 
 Pull requests build the app on Windows, macOS and Linux and check that it opens.
 
