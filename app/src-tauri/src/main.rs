@@ -11,7 +11,10 @@ mod vpn;
 use draft::Draft;
 use engine::{Activity, Blocks, Closing, Engine, Problem, View, Ways};
 use map::Map;
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::PathBuf,
+    sync::{Arc, atomic::AtomicBool},
+};
 use tauri::{
     AppHandle, Manager, RunEvent, State, WindowEvent,
     menu::MenuBuilder,
@@ -19,6 +22,7 @@ use tauri::{
 };
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_notification::NotificationExt;
+use torboard_core::work;
 use torboard_core::{AccountId, RecordId};
 use torboard_engine::{
     Connect,
@@ -33,6 +37,10 @@ const MOST_NOTIFICATIONS: usize = 3;
 
 /// Given when the computer starts TorBoard, which then shows no window.
 const IN_BACKGROUND: &str = "--background";
+
+/// Solves and checks one posting puzzle, then exits. The puzzle runs code made
+/// on the spot, which a system may only refuse in the finished, signed app.
+const TRY_PUZZLE: &str = "--try-puzzle";
 
 type App<'a> = State<'a, Arc<Engine>>;
 
@@ -382,6 +390,11 @@ fn main() {
     let filter = tracing_subscriber::EnvFilter::try_from_env("TORBOARD_LOG")
         .unwrap_or_else(|_| "error,torboard_engine=info,torboard_app=info".into());
     tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).with_ansi(false).init();
+    if std::env::args().any(|a| a == TRY_PUZZLE) {
+        let work = work::solve(b"try", 8, &AtomicBool::new(false)).expect("nothing cancels it");
+        work::verify(b"try", &work, 8).expect("a solved puzzle passes");
+        return;
+    }
 
     let builder = tauri::Builder::default();
     #[cfg(target_os = "macos")]
