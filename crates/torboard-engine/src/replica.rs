@@ -77,6 +77,18 @@ pub struct Adopted {
     pub refused: usize,
 }
 
+/// How much the owner can write before other computers hold it back.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct Allowance {
+    pub per_day: usize,
+    /// How many more records others would pass on at once.
+    pub left: usize,
+    /// When the next record would be passed on.
+    pub next: Time,
+    /// When the account is no longer new.
+    pub ends: Time,
+}
+
 /// Why an account's posts are hidden.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Hidden {
@@ -440,6 +452,28 @@ impl Replica {
             release <= now.0
         };
         records.into_iter().take_while(is_released).collect()
+    }
+
+    /// The daily limit that others put on the owner while the account is new.
+    /// They count from when they first saw it, so this is a close guess.
+    pub fn allowance(&self, now: Time) -> Option<Allowance> {
+        let me = self.me.as_ref()?;
+        let ends = self.first_seen(me).unwrap_or(now).0 + NEW_ACCOUNT_DAYS * DAY;
+        let per_day = self.community.genesis.new_account_posts_per_day as usize;
+        if now.0 >= ends {
+            return None;
+        }
+        let mut releases: Vec<i64> = Vec::new();
+        let next = |releases: &[i64], arrival: i64| {
+            let turn = releases.len().checked_sub(per_day).and_then(|earlier| releases.get(earlier));
+            turn.map_or(arrival, |t| arrival.max(t + DAY)).min(ends)
+        };
+        for record in self.community.by_author(me) {
+            releases.push(next(&releases, self.arrival(record).0));
+        }
+        let used = releases.iter().filter(|r| **r > now.0 - DAY).count();
+        let next = Time(next(&releases, now.0));
+        Some(Allowance { per_day, left: per_day.saturating_sub(used), next, ends: Time(ends) })
     }
 
     /// The records this peer passes on. The rest are kept back, not lost.

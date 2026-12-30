@@ -387,3 +387,18 @@ fn reading_sorts_quotes_and_hides() {
     assert_eq!(a.replica.posts(&Query { show_hidden: true, ..query }).total, 2);
     assert!(a.replica.main_topics().is_empty());
 }
+
+#[test]
+fn a_new_account_knows_what_is_left_today() {
+    let mut a = Member::founder();
+    let later = |ms| Time(START.0 + ms);
+    let left = |a: &Member, now| a.replica.allowance(now).map(|w| (w.left, w.next));
+    assert_eq!(left(&a, START), Some((2, START)), "founding counts too");
+    a.topic("one", later(1));
+    a.topic("two", later(2));
+    assert_eq!(left(&a, later(3)), Some((0, later(DAY))));
+    a.topic("three", later(3));
+    assert_eq!(left(&a, later(4)), Some((0, later(DAY + 1))), "the third waits for a place");
+    assert_eq!(left(&a, later(3 * DAY)), Some((3, later(3 * DAY))));
+    assert_eq!(left(&a, later(7 * DAY)), None);
+}

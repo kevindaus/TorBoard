@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { getMainTopics, write, type Community } from "./engine";
 import { useDraft } from "./drafts";
+import DailyLimit from "./DailyLimit.vue";
 import { useLatest } from "./latest";
 import type { Place } from "./tabs";
 import { useTask } from "./task";
@@ -42,6 +43,7 @@ const post = () =>
     <label for="post-text">Text</label>
     <textarea id="post-text" v-model="draft.text" rows="10" />
     <p class="muted">Every member gets a copy, signed by you. Copies on other computers cannot be erased.</p>
+    <DailyLimit v-if="community.allowance" :allowance="community.allowance" />
     <p v-if="problem" role="alert">{{ problem.message }}</p>
     <button class="button go" :disabled="busy || !draft.title.trim() || !draft.text.trim()">Post</button>
   </form>

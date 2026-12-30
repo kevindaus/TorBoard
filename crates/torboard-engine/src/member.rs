@@ -5,7 +5,7 @@ use crate::{
     Replica,
     activity::{Event, Log, Syncing, What},
     limit::Limiter,
-    replica::{Adopted, CardLines, Settings},
+    replica::{Adopted, Allowance, CardLines, Settings},
     sync::{Asker, answer},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -120,6 +120,8 @@ pub struct Summary {
     pub receipts: usize,
     /// Accounts that the owner does not want to see here.
     pub hidden: usize,
+    /// The daily limit, while the owner's account is new here.
+    pub allowance: Option<Allowance>,
 }
 
 /// One community's copy on this computer.
@@ -219,6 +221,7 @@ impl Member {
                 paused: r.settings.paused,
                 receipts: r.all_receipts(),
                 hidden: r.hidden().len(),
+                allowance: r.allowance(Time::now()),
             })
         };
         let mut found: Vec<_> = self.all_joined().into_iter().map(summary).collect();

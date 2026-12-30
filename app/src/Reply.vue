@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, useTemplateRef, watch } from "vue";
-import { write, type Entry } from "./engine";
+import { write, type Community, type Entry } from "./engine";
 import { useDraft } from "./drafts";
+import DailyLimit from "./DailyLimit.vue";
 import { useTask } from "./task";
 
-const { community, post, entries } = defineProps<{ community: string; post: string; entries: Entry[] }>();
+const { community, post, entries } = defineProps<{ community: Community; post: string; entries: Entry[] }>();
 const emit = defineEmits<{ changed: [] }>();
 /** The reply being answered, or nothing for the post itself. */
 const to = defineModel<string>("to");
@@ -17,7 +18,7 @@ watch(to, (id) => id && nextTick(() => box.value?.focus()));
 const send = () =>
   run(async () => {
     if (!draft.text.trim()) return;
-    await write(community, { kind: "reply", post, to: answered.value?.id ?? post, text: draft.text });
+    await write(community.id, { kind: "reply", post, to: answered.value?.id ?? post, text: draft.text });
     clear();
     to.value = undefined;
     emit("changed");
@@ -31,6 +32,10 @@ const send = () =>
       <button type="button" class="link" @click="to = undefined">Reply to the post instead</button>
     </p>
     <textarea ref="box" v-model="draft.text" rows="3" aria-label="Your reply" placeholder="Write a reply" />
+    <DailyLimit
+      v-if="community.allowance && (draft.text || !community.allowance.left)"
+      :allowance="community.allowance"
+    />
     <p v-if="problem" role="alert">{{ problem.message }}</p>
     <button class="button go" :disabled="busy || !draft.text.trim()">Reply</button>
   </form>

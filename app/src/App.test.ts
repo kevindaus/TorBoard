@@ -26,6 +26,7 @@ const linux: Community = {
   paused: false,
   receipts: 0,
   hidden: 0,
+  allowance: null,
 };
 
 let app: VueWrapper | undefined;
@@ -357,6 +358,19 @@ test("blocks accounts, follows lists and publishes one", async () => {
     { kind: "blocklist", title: "My spam list", entries: [{ account: "s", reason: "Ads", example: null }] },
     ["s", false],
   ]);
+});
+
+test("tells a new account about its daily limit", async () => {
+  const allowance = { per_day: 10, left: 3, next: time, ends: "2027-01-05T10:00:00Z" };
+  const app = await show({ communities: [{ ...linux, allowance }] }, () => ({
+    main_topics: () => [],
+    posts: () => ({ cards: [], total: 0, hidden: 0 }),
+  }));
+  await app.get("nav [aria-label=Linux]").trigger("click");
+  await flushPromises();
+  await app.get(".end").trigger("click");
+  await flushPromises();
+  expect(app.get(".compose").text()).toContain("3 of 10 posts left today");
 });
 
 test("prints a thread, and nothing else", async () => {

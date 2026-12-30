@@ -16,6 +16,16 @@ export interface Community {
   receipts: number;
   /** Accounts that the reader does not want to see here. */
   hidden: number;
+  allowance: Allowance | null;
+}
+
+/** The daily limit that others put on a new account. */
+export interface Allowance {
+  per_day: number;
+  left: number;
+  /** When the next post would be passed on. */
+  next: string;
+  ends: string;
 }
 
 export interface MainTopic {

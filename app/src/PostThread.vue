@@ -121,13 +121,7 @@ const why = (entry: Entry) => entry.hidden ?? (entry.withdrawn ? "Taken back by 
         </article>
       </template>
       <WritingCard v-for="w in writing" :key="w.id" :writing="w" @changed="emit('changed')" />
-      <Reply
-        v-model:to="to"
-        :community="community.id"
-        :post="post"
-        :entries="data.entries"
-        @changed="emit('changed')"
-      />
+      <Reply v-model:to="to" :community="community" :post="post" :entries="data.entries" @changed="emit('changed')" />
       <Dialog v-if="leaving" title="Take this back?" @close="leaving = undefined">
         <p class="quote muted">{{ leaving.text }}</p>
         <p>
