@@ -3653,6 +3653,7 @@ dependencies = [
  "socket2",
  "thiserror 2.0.27",
  "tokio",
+ "torboard-device",
  "tracing",
 ]
 
@@ -7413,6 +7414,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "torboard-core",
+ "torboard-device",
  "torboard-engine",
  "torboard-net",
  "torboard-store",
@@ -7451,6 +7453,15 @@ dependencies = [
  "serde_json",
  "sha2",
  "thiserror 2.0.27",
+]
+
+[[package]]
+name = "torboard-device"
+version = "0.1.0"
+dependencies = [
+ "if-addrs",
+ "socket2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

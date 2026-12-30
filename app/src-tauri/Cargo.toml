@@ -28,6 +28,7 @@ tauri-plugin-single-instance = "2"
 tauri-plugin-updater = "2.14.1"
 tokio.workspace = true
 torboard-core.workspace = true
+torboard-device.workspace = true
 torboard-engine.workspace = true
 torboard-net.workspace = true
 torboard-store.workspace = true

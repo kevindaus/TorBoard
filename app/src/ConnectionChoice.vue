@@ -45,11 +45,7 @@ const choose = (vpn: string | null) =>
         well.
       </span>
     </button>
-    <p v-if="!ways.supported" class="muted">
-      TorBoard can’t limit itself to a VPN on this system yet. To hide your address, turn on your VPN and its kill
-      switch before you open TorBoard.
-    </p>
-    <p v-else-if="!ways.vpns.length" class="muted">
+    <p v-if="!ways.vpns.length" class="muted">
       To use TorBoard only through a VPN, turn the VPN on. It then shows up here.
     </p>
   </div>

@@ -7,7 +7,6 @@ use crate::{
     keys::{self, Store},
     map::Map,
     place::{self, Choice},
-    vpn,
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -157,8 +156,6 @@ pub struct Activity {
 /// How TorBoard connects, and how it could.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Ways {
-    /// Whether this operating system can keep TorBoard to a VPN.
-    pub supported: bool,
     /// VPNs that are on, and the chosen one.
     pub vpns: Vec<String>,
     pub only: Option<String>,
@@ -379,7 +376,7 @@ impl Engine {
             }
             self.still.store(false, Ordering::Relaxed);
             let device = lock(&self.saved).only_device.clone();
-            let index = device.as_deref().and_then(vpn::index);
+            let index = device.as_deref().and_then(torboard_device::state);
             let mut connect = connect.clone();
             connect.offline |= device.is_some() && index.is_none();
             // The usual port would link the VPN's address to the usual one.
@@ -412,7 +409,7 @@ impl Engine {
     /// or comes back.
     async fn connection_changed(&self, device: &Option<String>, index: &Option<String>) {
         while lock(&self.saved).only_device == *device
-            && device.as_deref().and_then(vpn::index) == *index
+            && device.as_deref().and_then(torboard_device::state) == *index
             && !self.moving.load(Ordering::Relaxed)
         {
             _ = timeout(LOOK_FOR_VPN_EVERY, self.changed.notified()).await;
@@ -546,7 +543,7 @@ impl Engine {
             usual_folder: self.place.is_usual(),
             can_move: self.place.can_change(),
             toured: saved.toured,
-            vpn_off: saved.only_device.as_deref().is_some_and(|d| vpn::index(d).is_none()),
+            vpn_off: saved.only_device.as_deref().is_some_and(|d| torboard_device::state(d).is_none()),
             me: saved.account.map(|id| Me {
                 account: id,
                 nickname: saved.nickname,
@@ -697,15 +694,14 @@ impl Engine {
 
     pub fn ways(&self) -> Ways {
         let only = lock(&self.saved).only_device.clone();
-        let mut vpns = vpn::all();
-        vpns.extend(only.iter().filter(|d| !vpn::all().contains(d)).cloned());
-        Ways { supported: vpn::SUPPORTED, vpns, only }
+        let mut vpns = torboard_device::vpns();
+        vpns.extend(only.iter().filter(|d| !vpns.contains(d)).cloned().collect::<Vec<_>>());
+        Ways { vpns, only }
     }
 
     /// Keeps to one VPN from now on, or to the normal connection.
     pub fn keep_to(&self, vpn: Option<String>) -> Result<()> {
         if let Some(name) = &vpn {
-            ensure!(vpn::SUPPORTED, "TorBoard can only do this on Linux so far.");
             ensure!(self.ways().vpns.contains(name), "That VPN is not on.");
         }
         self.change(|saved| saved.only_device = vpn)

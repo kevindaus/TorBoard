@@ -195,15 +195,10 @@ impl<P: Provider> GenTransport<P> {
         }
 
         // Before `bind`, so that no packet can take another route.
-        if let Some(device) = &self.bind_device {
-            #[cfg(target_os = "linux")]
-            socket.bind_device(Some(device.as_bytes()))?;
-            #[cfg(not(target_os = "linux"))]
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                format!("cannot bind to {device} on this system"),
-            ));
-        }
+        let socket_addr = match &self.bind_device {
+            Some(device) => torboard_device::keep_to(&socket, device, socket_addr)?,
+            None => socket_addr,
+        };
         socket.bind(&socket_addr.into())?;
 
         Ok(socket.into())

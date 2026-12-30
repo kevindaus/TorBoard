@@ -7,7 +7,6 @@ mod keys;
 mod map;
 mod place;
 mod updates;
-mod vpn;
 
 use draft::Draft;
 use engine::{Activity, Blocks, Closing, Engine, Problem, View, Ways};
