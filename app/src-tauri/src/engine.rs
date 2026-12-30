@@ -13,8 +13,9 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
     fs::{self, File, TryLockError},
+    io,
     net::{IpAddr, Ipv4Addr, UdpSocket},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard, OnceLock,
         atomic::{AtomicBool, Ordering},
@@ -26,6 +27,7 @@ use torboard_core::{Account, AccountId, RecordId, Time, discover::Limits, record
 use torboard_engine::{
     CommunityLink, Connect, Member, Replica, Role, Session,
     activity::Event,
+    evidence::{What, collect},
     member::{Copy, Summary, Timing},
     news::{Following, News},
     reading::{List, MainTopic, Person, Posts, Query, Whole},
@@ -718,6 +720,33 @@ impl Engine {
         Ok(person)
     }
 
+    /// Writes a new folder inside `into` and tells where it is.
+    pub fn save_evidence(&self, what: &What, into: &Path) -> Result<PathBuf> {
+        let member = self.member()?;
+        let communities = match what {
+            What::Thread { community, .. } | What::Message { community, .. } => vec![*community],
+            What::Account { .. } => member.communities().into_iter().map(|c| c.id).collect(),
+        };
+        let mut parts = Vec::new();
+        for community in communities {
+            parts.extend(member.read(&community, |r| r.evidence(what))?);
+        }
+        let evidence = collect(what, parts, Time::now()).context("This is not on this computer.")?;
+        fs::create_dir_all(into)?;
+        // Never writes into a folder that exists.
+        let folder = (1..)
+            .map(|n| into.join(if n == 1 { evidence.name.clone() } else { format!("{} {n}", evidence.name) }))
+            .find_map(|folder| match fs::create_dir(&folder) {
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => None,
+                made => Some(made.map(|()| folder)),
+            })
+            .expect("some number is free")?;
+        for (name, text) in &evidence.files {
+            fs::write(folder.join(name), text)?;
+        }
+        Ok(folder)
+    }
+
     fn load_following(&self) -> Following {
         let Ok(bytes) = fs::read(self.folder.join("following.json")) else { return Following::default() };
         serde_json::from_slice(&bytes).unwrap_or_else(|error| {
@@ -1053,7 +1082,7 @@ mod tests {
     use crate::map::Known;
     use std::{collections::HashMap, path::Path};
     use torboard_core::record::BlockEntry;
-    use torboard_engine::activity::What;
+    use torboard_engine::activity;
 
     #[derive(Default)]
     struct Memory(Mutex<HashMap<AccountId, String>>);
@@ -1218,6 +1247,12 @@ mod tests {
         until(&kevin, |v| v.communities[0].receipts == 2).await;
         let entries = kevin.whole(id, card.id).unwrap().entries;
         assert_eq!(entries.iter().map(|e| e.received).collect::<Vec<_>>(), [Some(1), None]);
+
+        let (into, what) = (first.path().join("saved"), What::Account { account: kevin.account().unwrap().id() });
+        let one = kevin.save_evidence(&what, &into).unwrap();
+        let two = kevin.save_evidence(&what, &into).unwrap();
+        assert_eq!(two.to_str().unwrap(), format!("{} 2", one.display()));
+        assert_eq!(fs::read_dir(two).unwrap().count(), 4);
 
         let found = kevin.search("MARA", 5).unwrap();
         assert_eq!((found.people[0].nickname.as_str(), found.posts.len()), ("mara", 0));
@@ -1388,7 +1423,7 @@ mod tests {
         let activity = mara.activity().await.unwrap();
         assert_eq!((activity.copies.len(), activity.contacts.len()), (1, 1));
         assert!(activity.copies[0].bytes > 0 && activity.copies[0].syncing.last.is_some());
-        assert!(activity.events.iter().any(|e| matches!(e.what, What::Synced { records: 1, .. })));
+        assert!(activity.events.iter().any(|e| matches!(e.what, activity::What::Synced { records: 1, .. })));
 
         kevin.pause(games, true).unwrap();
         assert!(kevin.view().await.communities.iter().any(|c| c.paused));

@@ -231,11 +231,11 @@ test("writes a post and a reply, and keeps drafts", async () => {
   await flushPromises();
   expect(app.find(".pending").exists()).toBe(false);
   expect(app.findAll(".under").map((u) => u.text())).toEqual([
-    "EditTake backNot on another computer yet",
-    "ReplyEditTake backOn 2 other computers",
-    "Reply",
+    "EditTake back Evidence Not on another computer yet",
+    "ReplyEditTake back Evidence On 2 other computers",
+    "Reply Evidence",
   ]);
-  await app.findAll(".under button").at(-1)!.trigger("click");
+  await app.findAll(".under button").at(-2)!.trigger("click");
   await app.get(".reply textarea").setValue("Me too");
   await app.get(".reply").trigger("submit");
   await flushPromises();
@@ -459,6 +459,43 @@ test("searches with the keyboard and opens what was found", async () => {
   await flushPromises();
   expect(app.find("dialog").exists()).toBe(false);
   expect(app.get(".message.found").text()).toContain("Text b");
+});
+
+test("saves a thread or one message as evidence", async () => {
+  const saved: unknown[] = [];
+  const shown: string[] = [];
+  const app = await show({ communities: [linux] }, () => ({
+    main_topics: () => [],
+    posts: () => ({ cards: [card("a")], total: 1, hidden: 0 }),
+    whole: () => ({ title: "Post a", main_topic: null, entries: [entry("a"), entry("b")] }),
+    follows_post: () => false,
+    save_evidence: ({ what }) => (saved.push(what), "/home/kevin/Downloads/TorBoard evidence/Post a"),
+    show_folder: ({ folder }) => void shown.push(folder),
+  }));
+  await app.get("[aria-label=Linux]").trigger("click");
+  await flushPromises();
+  await app.get(".open").trigger("click");
+  await flushPromises();
+  const press = async (label: string, at = 0) => {
+    await app
+      .findAll("button")
+      .filter((b) => b.text() === label)
+      [at].trigger("click");
+    await flushPromises();
+  };
+  await press("Save as evidence");
+  expect(saved).toEqual([]);
+  await press("Save");
+  expect(app.get("dialog").text()).toContain("Downloads/TorBoard evidence/Post a");
+  await press("Show the folder");
+  expect(shown).toHaveLength(1);
+  await app.get("dialog .x").trigger("click");
+  await press("Evidence", 1);
+  await press("Save");
+  expect(saved).toEqual([
+    { kind: "thread", community: linux.id, post: "a" },
+    { kind: "message", community: linux.id, post: "a", message: "b" },
+  ]);
 });
 
 test("prints a thread, and nothing else", async () => {

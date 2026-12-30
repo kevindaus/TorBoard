@@ -1,6 +1,7 @@
 //! Joins the rules, the files and the network into a working community member.
 
 pub mod activity;
+pub mod evidence;
 pub mod limit;
 pub mod link;
 pub mod member;

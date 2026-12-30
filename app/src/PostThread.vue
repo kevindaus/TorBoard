@@ -14,6 +14,7 @@ import {
   write,
   type Community,
   type Entry,
+  type What,
   type Writing,
 } from "./engine";
 import { useLatest } from "./latest";
@@ -21,6 +22,7 @@ import Reply from "./Reply.vue";
 import type { Place } from "./tabs";
 import { useTask } from "./task";
 import { count } from "./text";
+import SaveEvidence from "./SaveEvidence.vue";
 import WritingCard from "./WritingCard.vue";
 
 const { community, post, fresh, at } = defineProps<{
@@ -76,6 +78,7 @@ watch([() => fresh, data], seen);
 onMounted(() => window.addEventListener("focus", seen));
 onUnmounted(() => window.removeEventListener("focus", seen));
 
+const evidence = ref<What>();
 const { busy, problem: noPrint, run } = useTask();
 const today = () => new Date().toLocaleDateString();
 
@@ -116,6 +119,9 @@ const why = (entry: Entry) => entry.hidden ?? (entry.withdrawn ? "Taken back by 
           @changed="emit('changed')"
         />
         <button class="button print" :disabled="busy" title="Print or save as PDF" @click="run(print)">Print</button>
+        <button class="button" @click="evidence = { kind: 'thread', community: community.id, post }">
+          Save as evidence
+        </button>
       </div>
       <p v-if="noPrint" role="alert">{{ noPrint.message }}</p>
       <h1>{{ data.title }}</h1>
@@ -167,6 +173,12 @@ const why = (entry: Entry) => entry.hidden ?? (entry.withdrawn ? "Taken back by 
                 <button class="link" @click="editing = entry.id">Edit</button>
                 <button class="link" @click="leaving = entry">Take back</button>
               </template>
+              <button
+                class="link"
+                @click="evidence = { kind: 'message', community: community.id, post, message: entry.id }"
+              >
+                Evidence
+              </button>
               <span v-if="entry.received !== null" class="screen">{{ arrived(entry.received) }}</span>
             </p>
             <p v-if="originals.has(entry.id)" class="original muted">Before: {{ entry.original }}</p>
@@ -175,6 +187,7 @@ const why = (entry: Entry) => entry.hidden ?? (entry.withdrawn ? "Taken back by 
       </template>
       <WritingCard v-for="w in writing" :key="w.id" :writing="w" @changed="emit('changed')" />
       <Reply v-model:to="to" :community="community" :post="post" :entries="data.entries" @changed="emit('changed')" />
+      <SaveEvidence v-if="evidence" :what="evidence" @close="evidence = undefined" />
       <Dialog v-if="leaving" title="Take this back?" @close="leaving = undefined">
         <p class="quote muted">{{ leaving.text }}</p>
         <p>

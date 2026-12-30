@@ -8,6 +8,7 @@ use torboard_core::{
 };
 use torboard_engine::{
     Replica,
+    evidence::{What, collect},
     reading::{Query, Sort},
     replica::{Adopted, Hidden},
     segment::describe,
@@ -401,4 +402,64 @@ fn a_new_account_knows_what_is_left_today() {
     assert_eq!(left(&a, later(4)), Some((0, later(DAY + 1))), "the third waits for a place");
     assert_eq!(left(&a, later(3 * DAY)), Some((3, later(3 * DAY))));
     assert_eq!(left(&a, later(7 * DAY)), None);
+}
+
+#[test]
+fn evidence_can_be_checked_without_torboard() {
+    let mut a = Member::founder();
+    let mut b = Member::joins(&a, START);
+    let write = |m: &mut Member, body: Body, at: i64| {
+        let now = Time(START.0 + at);
+        m.replica.write(&m.account, body, now).unwrap().id
+    };
+    let post = |title: &str, text: &str| {
+        let (nickname, title) = ("ana".into(), title.into());
+        Body::Topic(Topic { nickname, main_topic: None, title, text: text.into(), files: vec![] })
+    };
+    let reply = |topic, text: &str| {
+        Body::Post(Post { nickname: "ben".into(), topic, reply_to: topic, text: text.into(), files: vec![] })
+    };
+    let topic = write(&mut a, post("What: a/b?", "Kumusta \"é\" \u{1f600}\ttab"), 1);
+    let other = write(&mut a, post("Other", "Not part of it"), 2);
+    b.pull(&a, START);
+    let forged = write(&mut b, reply(topic, "Yes\n\n[9] ana (0000) posted\u{2028}[8] more"), 3);
+    write(&mut b, Body::Edit(Edit { target: forged, text: "No".into() }), 4);
+    write(&mut b, reply(other, "Elsewhere"), 5);
+    a.pull(&b, START);
+
+    let community = a.replica.community.id;
+    let save = |what: What| {
+        let evidence = collect(&what, a.replica.evidence(&what).into_iter().collect(), START).unwrap();
+        let [(_, readable), (_, records), ..] = &evidence.files;
+        (evidence.name.clone(), readable.clone(), records.lines().count(), evidence)
+    };
+    let (name, readable, records, evidence) = save(What::Thread { community, post: topic });
+    assert_eq!((&name[10..], records), (" What a b", 4), "the founding, the post, the reply and its edit");
+    assert!(readable.contains("    | Yes\n") && readable.contains("    | No\n") && !readable.contains("Elsewhere"));
+    assert!(readable.contains("Changed later in [4]"));
+    assert!(!readable.lines().any(|l| l.starts_with("[9]") || l.contains('\u{2028}')), "text cannot pass as a message");
+    let (name, _, records, _) = save(What::Message { community, post: other, message: other });
+    assert_eq!((&name[10..], records), (" ana in Other", 2));
+    let (_, readable, records, _) = save(What::Account { account: b.account.id() });
+    assert_eq!(records, 6, "with the two posts that were answered");
+    assert!(readable.contains("Elsewhere"));
+    let stranger = What::Account { account: Account::create().0.id() };
+    assert!(a.replica.evidence(&stranger).is_none());
+
+    let folder = tempfile::tempdir().unwrap();
+    for (name, text) in &evidence.files {
+        std::fs::write(folder.path().join(name), text).unwrap();
+    }
+    let check = || {
+        let python = if cfg!(windows) { "python" } else { "python3" };
+        let out = std::process::Command::new(python).arg(folder.path().join("check.py")).output().unwrap();
+        (out.status.success(), String::from_utf8(out.stdout).unwrap())
+    };
+    let (good, said) = check();
+    assert!(good && said.contains("4 correct, 0 wrong"), "{said}");
+    let records = folder.path().join("records.jsonl");
+    let changed = std::fs::read_to_string(&records).unwrap().replacen("Kumusta", "Kamusta", 1);
+    std::fs::write(&records, changed).unwrap();
+    let (good, said) = check();
+    assert!(!good && said.contains("3 correct, 1 wrong"), "{said}");
 }

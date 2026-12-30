@@ -1,0 +1,36 @@
+HOW TO CHECK THIS FOLDER
+
+readable.txt    a copy that is easy to read. It is not signed.
+records.jsonl   the original signed records, one per line. This is the evidence.
+check.py        a small program that checks records.jsonl. You can read it first.
+
+THE QUICK WAY
+
+Install Python 3 from https://www.python.org, open a terminal in this folder and run
+
+    python3 check.py        (on Windows: py check.py)
+
+It prints every record that is correct, with the words that were signed. Compare those with readable.txt. If one letter in a record was changed, it says WRONG for that line.
+
+BY HAND, OR WITH YOUR OWN PROGRAM
+
+Each line of records.jsonl is {"body":...,"header":...,"signature":"..."}. Use the text of each part exactly as it stands in the line.
+
+1. The SHA-256 hash of the text of "body" must equal "body_hash" in the header.
+2. Make the SHA-256 hash of these bytes: the word torboard/1/record, one zero byte, and the text of "header". This hash is the record's ID.
+3. "signature" must be a correct Ed25519 signature (RFC 8032) of the 32 bytes of that ID. "author" in the header is the public key.
+
+A record's "previous" is the ID of the record that the same account signed before it.
+
+WHAT THIS PROVES
+
+- The holder of this key signed exactly these words.
+- Nothing in a record was changed afterwards.
+- The order in which one account signed its records.
+- A reply was signed after the post it answers, because it contains that post's ID.
+
+WHAT THIS DOES NOT PROVE
+
+- Which person holds a key. That needs other evidence.
+- That a time is true. It is what the author's computer claimed.
+- That nothing was left out of this folder.

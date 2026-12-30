@@ -290,6 +290,13 @@ export const followMainTopic = (community: string, name: string, follow: boolean
 export const markRead = (post: string | null) => invoke("mark_read", { post });
 export const notify = (on: boolean) => invoke("notify", { on });
 export const search = (query: string, limit: number) => invoke<Found>("search", { query, limit });
+export type What =
+  | { kind: "thread"; community: string; post: string }
+  | { kind: "message"; community: string; post: string; message: string }
+  | { kind: "account"; account: string };
+/** Gives the path of the new folder. */
+export const saveEvidence = (what: What) => invoke<string>("save_evidence", { what });
+export const showFolder = (folder: string) => invoke("show_folder", { folder });
 export const getBlocks = () => invoke<Blocks>("blocks");
 /** Hides an account from the owner only, in every community. */
 export const block = (account: string, blocked: boolean) => invoke("block", { account, blocked });

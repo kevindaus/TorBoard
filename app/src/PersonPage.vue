@@ -8,6 +8,7 @@ import type { Place } from "./tabs";
 import { colorOf } from "./tag";
 import { useTask } from "./task";
 import { count } from "./text";
+import SaveEvidence from "./SaveEvidence.vue";
 import WritingCard from "./WritingCard.vue";
 
 const PAGE = 50;
@@ -33,6 +34,7 @@ watch(data, () => nextTick(() => emit("ready")), { once: true });
 const name = computed(() => data.value?.names[0]?.[0] ?? place.person!.nickname);
 const older = computed(() => data.value?.names.slice(1).map(([name]) => name) ?? []);
 const revealed = ref(false);
+const saving = ref(false);
 const nameOf = (id: string) => communities.find((c) => c.id === id)?.name ?? "";
 
 const { busy: choosing, problem: notChosen, run: runChoice } = useTask();
@@ -65,11 +67,13 @@ const save = () =>
           <h1 :style="{ color: colorOf(data.tag) }">{{ name }}</h1>
           <span class="mono muted">{{ data.tag }}</span>
         </span>
+        <button v-if="data.names.length" class="button" @click="saving = true">Save as evidence</button>
         <button v-if="mine" class="button" @click="emit('go', { page: 'settings' })">Change nickname</button>
         <button v-else class="button" :disabled="choosing" @click="choose(() => block(data!.account, !data!.blocked))">
           {{ data.blocked ? "Unblock" : "Block" }}
         </button>
       </div>
+      <SaveEvidence v-if="saving" :what="{ kind: 'account', account: data.account }" @close="saving = false" />
       <p v-if="older.length" class="muted">Also posted as {{ older.join(", ") }}</p>
       <p v-if="data.split" class="warning">
         Two different histories were signed with this account’s key. It may have been copied or stolen.

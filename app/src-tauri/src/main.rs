@@ -17,6 +17,7 @@ use tauri_plugin_notification::NotificationExt;
 use torboard_core::{AccountId, RecordId};
 use torboard_engine::{
     Connect,
+    evidence::What,
     news::News,
     reading::{MainTopic, Person, Posts, Query, Whole},
     search::Found,
@@ -252,6 +253,25 @@ async fn finish_tour(app: App<'_>) -> Result<(), Problem> {
     wait(app, |e| Ok(e.finish_tour()?)).await
 }
 
+#[tauri::command]
+async fn save_evidence(handle: tauri::AppHandle, app: App<'_>, what: What) -> Result<PathBuf, Problem> {
+    let path = handle.path();
+    // Not every Linux system names a folder for downloads.
+    let folder = path.download_dir().or_else(|_| path.home_dir()).map_err(anyhow::Error::from)?;
+    wait(app, move |e| Ok(e.save_evidence(&what, &folder.join("TorBoard evidence"))?)).await
+}
+
+#[tauri::command]
+async fn show_folder(folder: PathBuf) -> Result<(), Problem> {
+    tauri_plugin_opener::reveal_item_in_dir(folder).map_err(|error| {
+        tracing::warn!(%error, "cannot show the folder");
+        Problem {
+            no_store: false,
+            message: "This computer could not open the folder. You can find it yourself.".into(),
+        }
+    })
+}
+
 /// `window.print()` does nothing in a Mac app.
 #[tauri::command]
 async fn print(window: tauri::WebviewWindow) -> Result<(), Problem> {
@@ -327,6 +347,8 @@ fn main() {
             ways,
             keep_to,
             print,
+            save_evidence,
+            show_folder,
             finish_tour,
             updates::updates,
             updates::look_for_updates_automatically,
