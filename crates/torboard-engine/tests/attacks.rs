@@ -1,0 +1,153 @@
+//! Members that try to do harm. Each test is one attack.
+
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use tokio::sync::mpsc;
+use torboard_core::{
+    Account, Body, RecordId, Time,
+    id::sha256,
+    record::{Genesis, Topic},
+};
+use torboard_engine::{Member, Replica, member::Timing};
+use torboard_net::{Address, Incoming, Network, Options, Protocol};
+use torboard_store::Home;
+
+fn start(number: u8) -> (Network, mpsc::Receiver<Incoming>) {
+    let listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
+    let options = Options { key: [number; 32], listen, public: vec![], local_discovery: false, device: None };
+    Network::start(options).unwrap()
+}
+
+async fn address(network: &Network) -> Address {
+    loop {
+        match network.addresses().await.pop() {
+            Some(address) => return address,
+            None => tokio::time::sleep(Duration::from_millis(20)).await,
+        }
+    }
+}
+
+fn topic(title: &str) -> Body {
+    Body::Topic(Topic {
+        nickname: "x".into(),
+        main_topic: None,
+        title: title.into(),
+        text: "text".into(),
+        files: vec![],
+    })
+}
+
+struct Place {
+    _dir: tempfile::TempDir,
+    home: Home,
+    account: Account,
+    genesis: String,
+    community: RecordId,
+}
+
+/// A copy of a community in a folder of its own.
+fn place(genesis: Option<&str>) -> Place {
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::open(dir.path()).unwrap();
+    let account = Account::create().0;
+    let replica = match genesis {
+        Some(genesis) => Replica::join(&home, genesis, Some(account.id()), Time::now()).unwrap(),
+        None => {
+            let genesis = Genesis {
+                name: "Test".into(),
+                description: "".into(),
+                founder: account.id(),
+                post_seconds: 0,
+                join_minutes: 0,
+                new_account_posts_per_day: 3,
+                forked_from: None,
+                nonce: "1".into(),
+            };
+            Replica::found(&home, &account, genesis, Time::now(), &false.into()).unwrap()
+        }
+    };
+    let community = replica.community.id;
+    let genesis = replica.community.get(&community).unwrap().line.clone();
+    Place { _dir: dir, home, account, genesis, community }
+}
+
+async fn run(place: &Place, number: u8, timing: Timing) -> Arc<Member> {
+    let (network, incoming) = start(number);
+    let member = Arc::new(Member::new(place.home.clone(), Some(place.account.id()), network, None, timing));
+    member.load().await.unwrap();
+    tokio::spawn(member.clone().run(incoming));
+    member
+}
+
+/// Claims to have thousands of records and never sends one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_that_stalls_does_not_hold_up_the_rest() {
+    let kevin = place(None);
+    let patience = Duration::from_secs(3);
+    let timing = Timing { sync_every: Duration::from_secs(1), patience, ..Default::default() };
+    let member = run(&kevin, 1, timing).await;
+
+    let (evil, mut asked) = start(2);
+    let made_up: Vec<_> = (0..50_000u32).map(|n| (Time(1_700_000_000), sha256(&n.to_le_bytes()))).collect();
+    tokio::spawn(async move {
+        while let Some(event) = asked.recv().await {
+            let Incoming::Request { protocol, bytes, reply, .. } = event else { continue };
+            let made_up = made_up.clone();
+            tokio::spawn(async move {
+                if protocol == Protocol::Sync {
+                    let request: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                    let question = hex::decode(request["message"].as_str().unwrap()).unwrap();
+                    _ = reply.send(torboard_engine::sync::answer(&made_up, &question).unwrap());
+                } else {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    _ = reply.send(Vec::new());
+                }
+            });
+        }
+    });
+    evil.dial(address(member.network()).await).await.unwrap();
+    while member.network().connections().await.is_empty() {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let began = Instant::now();
+    let error = member.sync(&kevin.community, evil.me()).await.unwrap_err().to_string();
+    assert!(error.contains("keeps this computer waiting"), "{error}");
+    assert!(began.elapsed() < patience * 2, "held up for {:?}", began.elapsed());
+
+    // Meanwhile a friend has something new, which only a comparison brings.
+    let friend = place(Some(&kevin.genesis));
+    let mut replica = Replica::open(&friend.home, &friend.community, Some(friend.account.id())).unwrap();
+    replica.write(&friend.account, topic("Hello"), Time::now()).unwrap();
+    let other = run(&friend, 3, Timing::default()).await;
+    other.network().dial(address(member.network()).await).await.unwrap();
+    let began = Instant::now();
+    while member.read(&kevin.community, |r| r.community.len()).unwrap() < 2 {
+        assert!(began.elapsed() < Duration::from_secs(10), "the friend's topic never came");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// Follows more topics than anyone needs, to use up memory.
+#[tokio::test(flavor = "multi_thread")]
+async fn following_endless_topics_changes_nothing() {
+    let kevin = place(None);
+    let member = run(&kevin, 4, Timing::default()).await;
+    let (evil, _asked) = start(5);
+    for n in 0..3000 {
+        evil.join(format!("{n}{}", "x".repeat(1000))).await;
+    }
+    evil.dial(address(member.network()).await).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let request = format!(r#"{{"community":"{}"}}"#, kevin.community).into_bytes();
+    evil.request(member.network().me(), Protocol::Card, request).await.unwrap();
+    // Deeply nested, cut short, and empty.
+    for protocol in [Protocol::Card, Protocol::Sync, Protocol::Fetch] {
+        for bytes in [b"[".repeat(100_000), b"{\"community\":\"".to_vec(), vec![], vec![0xff; 100_000]] {
+            // A refusal looks like an empty answer.
+            assert!(evil.request(member.network().me(), protocol, bytes).await.is_ok_and(|answer| answer.is_empty()));
+        }
+    }
+    assert_eq!(member.communities().len(), 1);
+}

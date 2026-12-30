@@ -35,6 +35,8 @@ const MAX_FROM_ONE_HOME: usize = 16;
 /// Members of each community to stay connected to. With fewer, posts would
 /// stop when the one that introduced everybody goes offline.
 const MEMBERS_WANTED: usize = 6;
+/// Communities another peer may say it follows. What it says is kept in memory.
+const MAX_FOLLOWED: usize = 1000;
 /// How long a relayed connection stays after a direct one replaced it, so that
 /// what is under way on it can finish.
 const RELAYED_STAYS: Duration = Duration::from_secs(10);
@@ -53,7 +55,7 @@ mod behaviour {
         pub limits: connection_limits::Behaviour,
         pub identify: identify::Behaviour,
         pub kad: kad::Behaviour<kad::store::MemoryStore>,
-        pub gossip: gossipsub::Behaviour,
+        pub gossip: Gossip,
         pub card: request_response::Behaviour<Bytes>,
         pub sync: request_response::Behaviour<Bytes>,
         pub fetch: request_response::Behaviour<Bytes>,
@@ -63,6 +65,11 @@ mod behaviour {
         pub mdns: Toggle<mdns::tokio::Behaviour>,
     }
 }
+
+type Gossip = gossipsub::Behaviour<
+    gossipsub::IdentityTransform,
+    gossipsub::MaxCountSubscriptionFilter<gossipsub::AllowAllSubscriptionFilter>,
+>;
 
 /// Work that finished outside the network loop.
 enum Done {
@@ -151,7 +158,13 @@ fn behaviour(
         .message_id_fn(|m| gossipsub::MessageId::from(torboard_core::id::sha256(&m.data).0.to_vec()))
         .max_transmit_size(64 * 1024)
         .build()?;
-    let mut gossip = gossipsub::Behaviour::new(gossipsub::MessageAuthenticity::Anonymous, gossip_config)?;
+    let filter = gossipsub::MaxCountSubscriptionFilter {
+        filter: gossipsub::AllowAllSubscriptionFilter {},
+        max_subscribed_topics: MAX_FOLLOWED,
+        max_subscriptions_per_request: MAX_FOLLOWED,
+    };
+    let mut gossip =
+        Gossip::new_with_subscription_filter(gossipsub::MessageAuthenticity::Anonymous, gossip_config, filter)?;
     gossip.with_peer_score(Default::default(), Default::default())?;
 
     let relay_config = relay::Config {

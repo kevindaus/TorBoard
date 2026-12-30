@@ -42,6 +42,11 @@ const CHUNK: usize = 1024 * 1024;
 const MAX_MISSING: usize = 200_000;
 /// Far more than two honest members need, however much they differ.
 const MAX_ROUNDS: usize = 100;
+/// One comparison with one member takes at most this many times the patience.
+/// The next one goes on from there.
+const LONGEST_SYNC: u32 = 10;
+/// Fetching costs the sender more to answer than a small question.
+const FETCH_UNITS: u32 = 4;
 /// The largest history file, with some room.
 const MAX_SEGMENT: u64 = 600 * 1024 * 1024;
 /// Peers that filter nothing, which a peer that follows block lists stays
@@ -98,11 +103,17 @@ pub struct Timing {
     /// How often to look for changes made by other programs, such as a post
     /// written on the command line.
     pub watch_every: Duration,
+    /// How long another member may take without sending anything new.
+    pub patience: Duration,
 }
 
 impl Default for Timing {
     fn default() -> Self {
-        Self { sync_every: Duration::from_secs(10 * 60), watch_every: Duration::from_secs(1) }
+        Self {
+            sync_every: Duration::from_secs(10 * 60),
+            watch_every: Duration::from_secs(1),
+            patience: Duration::from_secs(60),
+        }
     }
 }
 
@@ -438,12 +449,7 @@ impl Member {
                 }
                 let peers: HashSet<_> = self.network.connections().await.into_iter().map(|c| c.peer).collect();
                 let chosen = peers.into_iter().choose_multiple(&mut rand::rng(), FOLLOW_UP_WITH);
-                for peer in chosen {
-                    // Fails when the peer is not a member of this community.
-                    if let Err(error) = self.sync(&id, peer).await {
-                        tracing::debug!(%peer, %error, "nothing to compare");
-                    }
-                }
+                self.sync_with(&id, chosen).await;
             }
         }
     }
@@ -476,11 +482,7 @@ impl Member {
             let wait = self.timing.sync_every.mul_f64(rand::random_range(0.75..1.25));
             tokio::time::sleep(wait).await;
             for (id, joined) in self.all_open() {
-                for peer in self.partners(&id, &joined).await {
-                    if let Err(error) = self.sync(&id, peer).await {
-                        tracing::debug!(%peer, %error, "sync failed");
-                    }
-                }
+                self.sync_with(&id, self.partners(&id, &joined).await).await;
             }
         }
     }
@@ -492,13 +494,8 @@ impl Member {
         while let Some(id) = to_ask.recv().await {
             for wait in ASK_AFTER {
                 tokio::time::sleep(wait).await;
-                let connections = self.network.connections().await;
-                for connection in connections.into_iter().take(MAX_ASKED) {
-                    // Fails when the peer is not a member of this community.
-                    if let Err(error) = self.sync(&id, connection.peer).await {
-                        tracing::debug!(peer = %connection.peer, %error, "no receipt");
-                    }
-                }
+                let connected: HashSet<_> = self.network.connections().await.into_iter().map(|c| c.peer).collect();
+                self.sync_with(&id, connected.into_iter().take(MAX_ASKED)).await;
             }
         }
     }
@@ -560,7 +557,12 @@ impl Member {
                 _ = verdict.send(self.message(&name, &bytes));
             }
             Incoming::Request { from, protocol, bytes, reply } => {
-                self.admit(from, if protocol == Protocol::Sync { COMPARE_UNITS } else { 1 }).await?;
+                let units = match protocol {
+                    Protocol::Card => 1,
+                    Protocol::Sync => COMPARE_UNITS,
+                    Protocol::Fetch => FETCH_UNITS,
+                };
+                self.admit(from, units).await?;
                 let _turn = self.answers.acquire().await?;
                 let answer = match protocol {
                     Protocol::Card => self.answer_card(&bytes),
@@ -649,11 +651,25 @@ impl Member {
         }
     }
 
+    /// Asks several members at once, so that a slow one does not hold up the
+    /// rest.
+    async fn sync_with(&self, community: &RecordId, peers: impl IntoIterator<Item = Peer>) {
+        let all = peers.into_iter().map(|peer| async move {
+            // Fails when the peer is not a member of this community.
+            if let Err(error) = self.sync(community, peer).await {
+                tracing::debug!(%peer, %error, "nothing to compare");
+            }
+        });
+        futures::future::join_all(all).await;
+    }
+
     /// Fetches everything this peer lacks from one member. Block lists come
     /// first, so that unwanted posts are never fetched.
     pub async fn sync(&self, community: &RecordId, peer: Peer) -> Result<usize> {
         let joined = self.open(community)?;
-        let result = self.fetch_missing(community, peer, &joined).await;
+        let whole =
+            tokio::time::timeout(self.timing.patience * LONGEST_SYNC, self.fetch_missing(community, peer, &joined));
+        let result = whole.await.unwrap_or_else(|_| bail!("{peer} takes too long"));
         let now = Time::now();
         {
             let mut syncing = lock(&joined.syncing);
@@ -672,6 +688,13 @@ impl Member {
     async fn fetch_missing(&self, community: &RecordId, peer: Peer, joined: &Joined) -> Result<usize> {
         let mut added = 0;
         for only_lists in [true, false] {
+            // Moves on with every new record. Without it, a member could claim
+            // to have countless records and answer slowly with nothing.
+            let mut deadline = tokio::time::Instant::now() + self.timing.patience;
+            let ask = async |protocol, bytes, deadline| {
+                let answer = tokio::time::timeout_at(deadline, self.network.request(peer, protocol, bytes)).await;
+                answer.with_context(|| format!("{peer} keeps this computer waiting"))?
+            };
             let (started, own) = joined.with(|r| {
                 let now = Time::now();
                 (Asker::start(&r.offered(only_lists, now)), r.own_offered(now))
@@ -684,7 +707,7 @@ impl Member {
                 rounds += 1;
                 ensure!(rounds <= MAX_ROUNDS, "{peer} never finishes comparing");
                 let request = SyncRequest { community: *community, only_lists, message: hex::encode(message) };
-                let answer = self.network.request(peer, Protocol::Sync, serde_json::to_vec(&request)?).await?;
+                let answer = ask(Protocol::Sync, serde_json::to_vec(&request)?, deadline).await?;
                 question = block_in_place(|| asker.next(&answer))?;
                 if asker.missing.len() > MAX_MISSING {
                     compared = false;
@@ -701,7 +724,7 @@ impl Member {
                 lock(&joined.syncing).progress = Some((wanted - missing.len(), wanted));
                 let ids: Vec<_> = missing.iter().take(MAX_IDS).copied().collect();
                 let request = FetchRequest::Records { community: *community, ids: ids.clone() };
-                let bytes = self.network.request(peer, Protocol::Fetch, serde_json::to_vec(&request)?).await?;
+                let bytes = ask(Protocol::Fetch, serde_json::to_vec(&request)?, deadline).await?;
                 let lines: Vec<_> = String::from_utf8(bytes)?.lines().map(str::to_owned).collect();
                 if lines.is_empty() {
                     missing.drain(..ids.len());
@@ -709,6 +732,9 @@ impl Member {
                 }
                 let received = joined.with(|r| r.receive(&lines, Time::now()))?;
                 added += received.added.len();
+                if !received.added.is_empty() {
+                    deadline = tokio::time::Instant::now() + self.timing.patience;
+                }
                 if let Some(error) = received.bad.first() {
                     bail!("{peer} sent a bad record: {error}");
                 }
