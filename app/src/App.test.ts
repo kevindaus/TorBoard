@@ -16,6 +16,8 @@ const running: View = {
   founding: null,
   news: [],
   notifications: true,
+  stay: null,
+  closing: false,
   writing: [],
 };
 const linux: Community = {
@@ -496,6 +498,23 @@ test("saves a thread or one message as evidence", async () => {
     { kind: "thread", community: linux.id, post: "a" },
     { kind: "message", community: linux.id, post: "a", message: "b" },
   ]);
+});
+
+test("asks whether to go on without its window", async () => {
+  const answers: unknown[] = [];
+  const app = await show({ closing: true }, () => ({ close: ({ stay }) => void answers.push(stay) }));
+  const press = (label: string) =>
+    app
+      .findAll("dialog button")
+      .find((b) => b.text() === label)!
+      .trigger("click");
+  await press("Keep running");
+  await flushPromises();
+  await press("Quit");
+  await flushPromises();
+  await app.get("dialog [aria-label=Close]").trigger("click");
+  await flushPromises();
+  expect(answers).toEqual([true, false, null]);
 });
 
 test("prints a thread, and nothing else", async () => {

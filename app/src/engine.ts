@@ -177,6 +177,10 @@ export interface View {
   news: News[];
   /** Whether the operating system shows them too. */
   notifications: boolean;
+  /** Whether TorBoard goes on without its window, if the owner chose. */
+  stay: boolean | null;
+  /** The window waits for that choice before it closes. */
+  closing: boolean;
 }
 
 /** A post with something new in it. */
@@ -297,6 +301,11 @@ export type What =
 /** Gives the path of the new folder. */
 export const saveEvidence = (what: What) => invoke<string>("save_evidence", { what });
 export const showFolder = (folder: string) => invoke("show_folder", { folder });
+/** Without an answer, the window stays open. */
+export const close = (stay: boolean | null) => invoke("close", { stay });
+export const stay = (on: boolean) => invoke("stay", { on });
+export const startsWithComputer = () => invoke<boolean>("starts_with_computer");
+export const startWithComputer = (on: boolean) => invoke("start_with_computer", { on });
 export const getBlocks = () => invoke<Blocks>("blocks");
 /** Hides an account from the owner only, in every community. */
 export const block = (account: string, blocked: boolean) => invoke("block", { account, blocked });

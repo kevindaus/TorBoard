@@ -90,6 +90,8 @@ struct Saved {
     no_update_checks: bool,
     /// The tutorial was finished or skipped.
     toured: bool,
+    /// Goes on without its window. Asked when the window first closes.
+    stay: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -181,6 +183,18 @@ pub struct View {
     pub news: Vec<News>,
     /// Whether the operating system shows them too.
     pub notifications: bool,
+    /// Whether TorBoard goes on without its window, if the owner chose.
+    pub stay: Option<bool>,
+    /// The window waits for that choice before it closes.
+    pub closing: bool,
+}
+
+/// What closing the window does.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Closing {
+    Quit,
+    Hide,
+    Ask,
 }
 
 #[derive(Debug, Serialize)]
@@ -208,6 +222,7 @@ pub struct Engine {
     saved: Mutex<Saved>,
     changed: Notify,
     stopping: AtomicBool,
+    closing: AtomicBool,
     /// Replaced when the way to connect changes.
     member: Mutex<Option<Arc<Member>>>,
     problem: OnceLock<String>,
@@ -274,6 +289,7 @@ impl Engine {
             saved: Mutex::default(),
             changed: Notify::new(),
             stopping: AtomicBool::new(false),
+            closing: AtomicBool::new(false),
             member: Mutex::default(),
             problem: OnceLock::new(),
             founding: Mutex::default(),
@@ -458,6 +474,8 @@ impl Engine {
             writing: lock(&self.writing).clone(),
             news: lock(&self.news).clone(),
             notifications: !lock(&self.following).quiet,
+            stay: saved.stay,
+            closing: self.closing.load(Ordering::Relaxed),
         }
     }
 
@@ -533,6 +551,29 @@ impl Engine {
 
     pub fn finish_tour(&self) -> Result<()> {
         self.change(|saved| saved.toured = true)
+    }
+
+    /// The owner closes the window. Doing so again instead of answering quits,
+    /// so that a window that no longer works can always be closed.
+    pub fn close(&self) -> Closing {
+        let stay = lock(&self.saved).stay;
+        match stay {
+            _ if self.member().is_err() => Closing::Quit,
+            Some(true) => Closing::Hide,
+            Some(false) => Closing::Quit,
+            None if self.closing.swap(true, Ordering::Relaxed) => Closing::Quit,
+            None => Closing::Ask,
+        }
+    }
+
+    /// The window stays open after all.
+    pub fn keep_open(&self) {
+        self.closing.store(false, Ordering::Relaxed);
+    }
+
+    pub fn stay(&self, on: bool) -> Result<()> {
+        self.keep_open();
+        self.change(|saved| saved.stay = Some(on))
     }
 
     pub fn looks_for_updates(&self) -> bool {
@@ -1135,6 +1176,25 @@ mod tests {
         engine.go_online().unwrap();
         until(&engine, |v| v.state == State::Running).await;
         engine
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn closing_the_window_asks_once() {
+        let folder = tempfile::tempdir().unwrap();
+        let engine = online(folder.path(), "kevin").await;
+        assert_eq!(engine.close(), Closing::Ask);
+        assert!(engine.view().await.closing);
+        assert_eq!(engine.close(), Closing::Quit, "a broken window can still be closed");
+        engine.keep_open();
+        assert_eq!(engine.close(), Closing::Ask);
+        engine.stay(true).unwrap();
+        assert_eq!((engine.close(), engine.view().await.closing), (Closing::Hide, false));
+        engine.stay(false).unwrap();
+        assert_eq!(engine.close(), Closing::Quit);
+        engine.stop().await;
+        let new = start(&folder.path().join("new"), Memory::default());
+        until(&new, |v| v.state == State::SigningUp).await;
+        assert_eq!(new.close(), Closing::Quit, "nothing runs before signing up");
     }
 
     #[tokio::test(flavor = "multi_thread")]
