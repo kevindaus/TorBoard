@@ -280,8 +280,8 @@ impl<'a> Reader<'a> {
         Card {
             id: topic.record.id,
             author: self.author(&topic.record),
-            main_topic: main_topic.map(Into::into),
-            title: title.into(),
+            main_topic,
+            title,
             excerpt: if topic.retracted { String::new() } else { cut(&topic.text, EXCERPT) },
             time,
             latest: seen().map(|r| r.record.header.time).max().map_or(time, |latest| latest.max(time)),

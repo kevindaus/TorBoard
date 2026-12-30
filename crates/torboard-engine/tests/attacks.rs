@@ -15,7 +15,9 @@ use torboard_net::{Address, Incoming, Network, Options, Protocol};
 use torboard_store::Home;
 
 fn start(number: u8) -> (Network, mpsc::Receiver<Incoming>) {
-    let listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
+    // Each its own computer, as far as limits go. Only Linux has these ready.
+    let last = if cfg!(target_os = "linux") { number } else { 1 };
+    let listen = vec![format!("/ip4/127.0.0.{last}/udp/0/quic-v1").parse().unwrap()];
     let options = Options { key: [number; 32], listen, public: vec![], local_discovery: false, device: None };
     Network::start(options).unwrap()
 }
@@ -153,6 +155,7 @@ async fn following_endless_topics_changes_nothing() {
 }
 
 /// Sends one new record after another, all of them valid.
+#[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_flood_of_posts_leaves_room_for_others() {
     let kevin = place(None);
@@ -160,20 +163,21 @@ async fn a_flood_of_posts_leaves_room_for_others() {
     let at = address(member.network()).await;
     let (evil, friend) = (place(Some(&kevin.genesis)), place(Some(&kevin.genesis)));
     let mut flood = Replica::open(&evil.home, &evil.community, Some(evil.account.id())).unwrap();
-    // Without a puzzle, the first 20 cost nothing.
-    let lines: Vec<_> = (0..20)
-        .map(|n| flood.write(&evil.account, topic(&format!("spam {n}")), Time::now()).unwrap().line.clone())
-        .collect();
+    // This community asks for no puzzle, so posts cost nothing.
+    let mut spam = |n| flood.write(&evil.account, topic(&format!("spam {n}")), Time::now()).unwrap().line.clone();
+    let lines: Vec<_> = (0..1500).map(&mut spam).collect();
     let (network, _asked) = start(7);
     let live = format!("torboard/1/{}", kevin.community);
     network.join(live.clone()).await;
     network.dial(at.clone()).await.unwrap();
     let flooding = tokio::spawn(async move {
-        for n in 0.. {
-            // A space more makes it another message, and not a valid record.
-            let line = format!("{}{}", lines[n % lines.len()], " ".repeat(n / lines.len()));
-            _ = network.publish(live.clone(), line.into_bytes()).await;
-            tokio::time::sleep(Duration::from_millis(1)).await;
+        // Nobody listens until both sides have said what they follow.
+        while !network.publish(live.clone(), lines[0].clone().into_bytes()).await {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        for line in &lines[1..] {
+            _ = network.publish(live.clone(), line.clone().into_bytes()).await;
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
     });
     tokio::time::sleep(Duration::from_secs(3)).await;
@@ -191,6 +195,8 @@ async fn a_flood_of_posts_leaves_room_for_others() {
         assert!(began.elapsed() < Duration::from_secs(15), "the friend's topic never came");
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    println!("came after {:?}", began.elapsed());
+    let spam = member.communities()[0].topics;
+    println!("came after {:?}, among {spam}", began.elapsed());
+    assert!(!flooding.is_finished() && spam < 600, "{spam} came through");
     flooding.abort();
 }
