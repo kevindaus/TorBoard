@@ -84,6 +84,10 @@ enum FetchRequest {
 /// to the second.
 const MEET_FIRST: Duration = Duration::from_secs(4);
 const MEET_EVERY: Duration = Duration::from_secs(2 * 60);
+/// When to compare records after something arrived, and with how many members.
+/// Of many records sent at once, one may have missed this peer.
+const FOLLOW_UP_AFTER: Duration = Duration::from_secs(20);
+const FOLLOW_UP_WITH: usize = 2;
 /// How often to send records again that no other member is known to have. The
 /// network ignores a repeat within a minute.
 const RESEND_EVERY: Duration = Duration::from_secs(90);
@@ -106,6 +110,8 @@ struct Joined {
     replica: Mutex<Replica>,
     links: Mutex<Links>,
     syncing: Mutex<Syncing>,
+    /// When the first live record arrived that is not followed up yet.
+    heard: Mutex<Option<Instant>>,
     /// Lines written here that still have to be sent out.
     unsent: Mutex<Vec<String>>,
 }
@@ -290,6 +296,8 @@ impl Member {
         let meeting = tokio::spawn(async move { member.meet_others().await });
         let member = self.clone();
         let resending = tokio::spawn(async move { member.resend().await });
+        let member = self.clone();
+        let following = tokio::spawn(async move { member.follow_up().await });
         while let Some(event) = incoming.recv().await {
             let member = self.clone();
             tokio::spawn(async move {
@@ -303,6 +311,7 @@ impl Member {
         asking.abort();
         meeting.abort();
         resending.abort();
+        following.abort();
     }
 
     fn joined(&self, community: &RecordId) -> Option<Arc<Joined>> {
@@ -353,6 +362,7 @@ impl Member {
                     unsent: Mutex::new(replica.unconfirmed()),
                     replica: Mutex::new(replica),
                     links: Mutex::default(),
+                    heard: Mutex::default(),
                     syncing: Mutex::default(),
                 };
                 lock(&self.joined).insert(id, Arc::new(joined));
@@ -416,6 +426,25 @@ impl Member {
     async fn meet(&self) {
         for (id, _) in self.all_open() {
             self.network.meet(topic(&id), members_key(&id)).await;
+        }
+    }
+
+    async fn follow_up(&self) {
+        loop {
+            tokio::time::sleep(Duration::from_secs(5).mul_f64(rand::random_range(0.75..1.25))).await;
+            for (id, joined) in self.all_open() {
+                if lock(&joined.heard).take_if(|t| t.elapsed() >= FOLLOW_UP_AFTER).is_none() {
+                    continue;
+                }
+                let peers: HashSet<_> = self.network.connections().await.into_iter().map(|c| c.peer).collect();
+                let chosen = peers.into_iter().choose_multiple(&mut rand::rng(), FOLLOW_UP_WITH);
+                for peer in chosen {
+                    // Fails when the peer is not a member of this community.
+                    if let Err(error) = self.sync(&id, peer).await {
+                        tracing::debug!(%peer, %error, "nothing to compare");
+                    }
+                }
+            }
         }
     }
 
@@ -557,6 +586,7 @@ impl Member {
                 Ok(received) if replica.spreads(&received, line, now) => {
                     tracing::info!("new record, passed on");
                     if !received.added.is_empty() {
+                        lock(&joined.heard).get_or_insert_with(Instant::now);
                         self.log.note(What::Arrived { community, records: received.added.len() }, now);
                     }
                     Verdict::Accept

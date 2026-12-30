@@ -98,6 +98,7 @@ cargo test -p torboard-app             # the app, after `npm run build` in app
 sudo tests/phase2.sh                   # real programs behind pretend home routers
 sudo STRICT=1 tests/phase2.sh          # the same with stricter routers
 sudo tests/vpn.sh                      # nothing leaks when a VPN drops
+sudo tests/many.py 30                  # many real copies at once
 cargo run --release --example puzzle -p torboard-core
 cargo run --release --example large -p torboard-engine
 ```
