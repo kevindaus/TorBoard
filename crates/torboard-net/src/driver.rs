@@ -1,6 +1,7 @@
 use crate::{
     Command, Connection, Incoming, Options, Protocol, Sender, Verdict,
     codec::{self, Bytes},
+    door::Door,
     home_of,
 };
 use anyhow::{Result, anyhow};
@@ -14,13 +15,13 @@ use libp2p::{
     multiaddr::Protocol as Part,
     noise, relay,
     request_response::{self, OutboundRequestId, ProtocolSupport, ResponseChannel},
-    swarm::{self, NetworkBehaviour, SwarmEvent, behaviour::toggle::Toggle, dial_opts::DialOpts},
+    swarm::{self, ConnectionId, NetworkBehaviour, SwarmEvent, behaviour::toggle::Toggle, dial_opts::DialOpts},
     tcp, yamux,
 };
 use std::{
     collections::{HashMap, HashSet},
     future::Future,
-    net::IpAddr,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
     pin::Pin,
     time::Duration,
 };
@@ -30,7 +31,12 @@ const NAME: &str = "/torboard/1";
 const KAD: StreamProtocol = StreamProtocol::new("/torboard/kad/1");
 /// Relays to stay reachable through, for a peer behind a home router.
 const MAX_RELAYS: usize = 2;
-/// Connections one home may open to this peer, out of 256 for everyone.
+/// Connections others may have open to this peer.
+const MAX_INCOMING: usize = 256;
+/// From here on, a new one takes the place of another. The difference leaves
+/// room for several that arrive before one has closed.
+const CROWDED: usize = 192;
+/// Connections one home may have open to this peer, or be opening.
 const MAX_FROM_ONE_HOME: usize = 16;
 /// Members of each community to stay connected to. With fewer, posts would
 /// stop when the one that introduced everybody goes offline.
@@ -52,6 +58,7 @@ mod behaviour {
 
     #[derive(NetworkBehaviour)]
     pub struct Behaviour {
+        pub door: Door,
         pub limits: connection_limits::Behaviour,
         pub identify: identify::Behaviour,
         pub kad: kad::Behaviour<kad::store::MemoryStore>,
@@ -86,11 +93,13 @@ pub struct Driver {
     /// Keep this computer's own addresses to itself.
     hides_addresses: bool,
     requests: HashMap<OutboundRequestKey, oneshot::Sender<Result<Vec<u8>>>>,
-    dials: HashMap<libp2p::swarm::ConnectionId, oneshot::Sender<Result<()>>>,
+    dials: HashMap<ConnectionId, oneshot::Sender<Result<()>>>,
     lookups: HashMap<kad::QueryId, (HashSet<PeerId>, oneshot::Sender<Vec<PeerId>>)>,
     /// Searches for more members to connect to, and how many are still wanted.
     meetings: HashMap<kad::QueryId, usize>,
-    connections: HashMap<libp2p::swarm::ConnectionId, Connection>,
+    connections: HashMap<ConnectionId, Connection>,
+    /// The connections that others opened.
+    visitors: HashSet<ConnectionId>,
     relays: HashSet<PeerId>,
     advertised: HashSet<Vec<u8>>,
     /// The listings others hold are missing or out of date.
@@ -109,12 +118,37 @@ fn is_relayed(address: &Multiaddr) -> bool {
     address.iter().any(|part| part == Part::P2pCircuit)
 }
 
-fn ip_of(address: &Multiaddr) -> Option<IpAddr> {
+pub(crate) fn ip_of(address: &Multiaddr) -> Option<IpAddr> {
     address.iter().find_map(|part| match part {
         Part::Ip4(ip) => Some(ip.into()),
         Part::Ip6(ip) => Some(ip.into()),
         _ => None,
     })
+}
+
+/// Homes that are close to each other on the internet, and so more likely to
+/// have the same owner.
+fn neighbourhood(ip: IpAddr) -> IpAddr {
+    match home_of(ip) {
+        IpAddr::V4(ip) => Ipv4Addr::from_bits(ip.to_bits() >> 16 << 16).into(),
+        IpAddr::V6(ip) => Ipv6Addr::from_bits(ip.to_bits() >> 96 << 96).into(),
+    }
+}
+
+/// The newest connection from the most crowded home, or among equal ones the
+/// most crowded neighbourhood. Relayed ones count as one home, since nothing
+/// more is known about them, but only a quarter: many may be honest.
+fn most_crowded<Id: Ord + Copy>(places: &[(Id, Option<IpAddr>)]) -> Option<Id> {
+    let mut homes = HashMap::<_, usize>::new();
+    let mut neighbourhoods = HashMap::<_, usize>::new();
+    for (_, ip) in places {
+        *homes.entry(ip.map(home_of)).or_default() += 1;
+        *neighbourhoods.entry(ip.map(neighbourhood)).or_default() += 1;
+    }
+    let share = |ip: Option<IpAddr>, count: usize| if ip.is_some() { count } else { count.div_ceil(4) };
+    let crowd =
+        |ip: Option<IpAddr>| (share(ip, homes[&ip.map(home_of)]), share(ip, neighbourhoods[&ip.map(neighbourhood)]));
+    places.iter().max_by_key(|(id, ip)| (crowd(*ip), *id)).map(|(id, _)| *id)
 }
 
 /// The library's defaults expect a steady stream of messages and lower the score
@@ -176,10 +210,11 @@ fn behaviour(
         ..Default::default()
     };
     let limits = ConnectionLimits::default()
-        .with_max_pending_incoming(Some(64))
-        .with_max_established_incoming(Some(256))
+        .with_max_pending_incoming(Some(MAX_INCOMING as u32))
+        .with_max_established_incoming(Some(MAX_INCOMING as u32))
         .with_max_established_per_peer(Some(4));
     Ok(Behaviour {
+        door: Door::new(MAX_FROM_ONE_HOME),
         limits: connection_limits::Behaviour::new(limits),
         identify: identify::Behaviour::new(
             identify::Config::new(NAME.into(), key.public())
@@ -248,6 +283,7 @@ impl Driver {
             lookups: HashMap::new(),
             meetings: HashMap::new(),
             connections: HashMap::new(),
+            visitors: HashSet::new(),
             relays: HashSet::new(),
             advertised: HashSet::new(),
             listings_stale: false,
@@ -421,6 +457,10 @@ impl Driver {
                 }
                 let first = !self.connections.values().any(|c| c.peer == peer_id);
                 self.connections.insert(connection_id, Connection { peer: peer_id, ip, address, relayed });
+                if endpoint.is_listener() {
+                    self.make_room();
+                    self.visitors.insert(connection_id);
+                }
                 if let Some(reply) = self.dials.remove(&connection_id) {
                     _ = reply.send(Ok(()));
                 }
@@ -430,6 +470,7 @@ impl Driver {
             }
             SwarmEvent::ConnectionClosed { connection_id, peer_id, num_established, .. } => {
                 self.connections.remove(&connection_id);
+                self.visitors.remove(&connection_id);
                 if num_established == 0 {
                     self.relays.remove(&peer_id);
                 }
@@ -447,6 +488,22 @@ impl Driver {
             }
             SwarmEvent::Behaviour(event) => self.behaviour_event(event),
             _ => {}
+        }
+    }
+
+    /// Somebody with many computers could otherwise take every place and keep
+    /// all others out. Closes the newest connection from wherever most come
+    /// from, so members who have been here for long keep theirs.
+    fn make_room(&mut self) {
+        if self.visitors.len() < CROWDED {
+            return;
+        }
+        let places: Vec<_> = self.visitors.iter().map(|id| (*id, self.connections[id].ip)).collect();
+        if let Some(id) = most_crowded(&places) {
+            tracing::info!(peer = %self.connections[&id].peer, "closed a connection to make room");
+            // Forgotten at once, so the next newcomer does not pick it again.
+            self.visitors.remove(&id);
+            self.swarm.close_connection(id);
         }
     }
 
@@ -591,5 +648,29 @@ impl Driver {
         if self.incoming.try_send(incoming).is_err() {
             tracing::warn!("too busy, dropped a message");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn places(ips: &[&str]) -> Vec<(usize, Option<IpAddr>)> {
+        ips.iter().map(|ip| ip.parse().ok()).enumerate().collect()
+    }
+
+    #[test]
+    fn the_crowd_makes_room_first() {
+        let chosen = |ips: &[&str]| most_crowded(&places(ips));
+        assert_eq!(chosen(&[]), None);
+        // Most from one home, and the newest of those.
+        assert_eq!(chosen(&["10.0.0.1", "10.0.0.2", "10.0.0.2", "10.0.0.3"]), Some(2));
+        // Equal homes, but two are close to each other.
+        assert_eq!(chosen(&["10.1.0.1", "10.2.0.1", "10.2.7.1", "10.3.0.1"]), Some(2));
+        // One IPv6 home can use many addresses.
+        assert_eq!(chosen(&["2001:db8::1", "2001:db8::2", "10.0.0.1"]), Some(1));
+        // Four relayed ones weigh as much as one that is not.
+        assert_eq!(chosen(&["10.0.0.1", "10.0.0.1", "relay", "relay", "relay", "relay"]), Some(1));
+        assert_eq!(chosen(&["10.0.0.1", "relay", "relay", "relay", "relay", "relay"]), Some(5));
     }
 }

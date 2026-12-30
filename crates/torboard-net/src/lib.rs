@@ -2,6 +2,7 @@
 //! about libp2p, so another library could replace it here.
 
 mod codec;
+mod door;
 mod driver;
 
 use anyhow::{Context, Result};
