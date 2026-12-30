@@ -5,7 +5,7 @@ use crate::{
     Replica,
     activity::{Event, Log, Syncing, What},
     limit::Limiter,
-    replica::{Adopted, CardLines},
+    replica::{Adopted, CardLines, Settings},
     sync::{Asker, answer},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -118,6 +118,8 @@ pub struct Summary {
     pub paused: bool,
     /// Grows when another computer turns out to hold something written here.
     pub receipts: usize,
+    /// Accounts that the owner does not want to see here.
+    pub hidden: usize,
 }
 
 /// One community's copy on this computer.
@@ -216,6 +218,7 @@ impl Member {
                 records: r.community.len(),
                 paused: r.settings.paused,
                 receipts: r.all_receipts(),
+                hidden: r.hidden().len(),
             })
         };
         let mut found: Vec<_> = self.all_joined().into_iter().map(summary).collect();
@@ -240,8 +243,12 @@ impl Member {
 
     /// Stops or resumes fetching and sharing one community.
     pub fn pause(&self, community: &RecordId, paused: bool) -> Result<()> {
-        let joined = self.joined(community).context("not a member")?;
-        joined.with(|r| r.change_settings(|s| s.paused = paused))
+        self.choose(community, |s| s.paused = paused)
+    }
+
+    /// Changes the owner's choices about one community.
+    pub fn choose(&self, community: &RecordId, change: impl FnOnce(&mut Settings)) -> Result<()> {
+        self.joined(community).context("not a member")?.with(|r| r.change_settings(change))
     }
 
     /// Looks something up in one community. Works without a connection.

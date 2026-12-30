@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 use torboard_core::{
     AccountId, Body, Record, RecordId, Time,
     community::{Message, Thread, same_name},
+    record::BlockEntry,
 };
 
 /// Characters of a post shown on its card.
@@ -129,6 +130,10 @@ pub struct Person {
     pub split: bool,
     /// Why the reader does not want to see it.
     pub hidden: Option<String>,
+    /// The reader blocked it, whatever block lists say.
+    pub blocked: bool,
+    /// Block lists never hide it.
+    pub always_shown: bool,
     /// The latest first.
     pub written: Vec<Written>,
     /// How many there are, beyond any limit.
@@ -138,7 +143,18 @@ pub struct Person {
 impl Person {
     pub fn unknown(account: AccountId) -> Self {
         let (names, written) = (vec![], vec![]);
-        Self { account, tag: account.tag(), names, about: None, split: false, hidden: None, written, total: 0 }
+        Self {
+            account,
+            tag: account.tag(),
+            names,
+            about: None,
+            split: false,
+            hidden: None,
+            blocked: false,
+            always_shown: false,
+            written,
+            total: 0,
+        }
     }
 
     /// Adds what another community shows about the same account.
@@ -155,12 +171,40 @@ impl Person {
             self.about = other.about;
         }
         self.split |= other.split;
-        self.hidden = self.hidden.or(other.hidden);
+        self.blocked |= other.blocked;
+        self.always_shown |= other.always_shown;
+        if self.hidden.is_none() || other.blocked {
+            self.hidden = other.hidden.or(self.hidden);
+        }
         self.written.extend(other.written);
         self.written.sort_by_key(|w| std::cmp::Reverse(w.time));
         self.total += other.total;
         self
     }
+}
+
+/// An account that a block list names.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Listed {
+    pub account: AccountId,
+    pub tag: String,
+    /// Empty if it never wrote here.
+    pub nickname: String,
+    pub reason: String,
+}
+
+/// A block list that a member published.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct List {
+    pub community: RecordId,
+    pub publisher: AccountId,
+    pub tag: String,
+    pub nickname: String,
+    pub title: String,
+    pub time: Time,
+    pub entries: Vec<Listed>,
+    /// The reader follows it.
+    pub followed: bool,
 }
 
 fn cut(text: &str, max: usize) -> String {
@@ -317,10 +361,45 @@ impl Replica {
         Posts { cards, total, hidden }
     }
 
+    /// The latest name that an account used here, or nothing.
+    pub fn latest_name(&self, account: &AccountId) -> String {
+        self.community.by_author(account).rev().map(|r| nickname(r)).find(|n| !n.is_empty()).unwrap_or("").into()
+    }
+
+    /// Block lists that name somebody, and those the reader follows.
+    pub fn lists(&self) -> Vec<List> {
+        let publishers: HashSet<_> = self.community.accounts().chain(&self.settings.lists).collect();
+        let list = |publisher: &AccountId| {
+            let (record, list) = self.community.blocklist(publisher)?;
+            let entry = |e: &BlockEntry| Listed {
+                account: e.account,
+                tag: e.account.tag(),
+                nickname: self.latest_name(&e.account),
+                reason: e.reason.clone(),
+            };
+            Some(List {
+                community: self.community.id,
+                publisher: *publisher,
+                tag: publisher.tag(),
+                nickname: self.latest_name(publisher),
+                title: list.title.clone(),
+                time: record.header.time,
+                entries: list.entries.iter().map(entry).collect(),
+                followed: self.settings.lists.contains(publisher),
+            })
+        };
+        let mut lists: Vec<_> = publishers.into_iter().filter_map(list).collect();
+        lists.retain(|l| l.followed || !l.entries.is_empty());
+        lists.sort_by_key(|l| (std::cmp::Reverse(l.time), l.publisher));
+        lists
+    }
+
     pub fn person(&self, account: &AccountId) -> Person {
         let mut person = Person::unknown(*account);
         person.split = self.community.split_accounts().contains(account);
         person.hidden = self.hidden().get(account).map(reason);
+        person.blocked = self.settings.blocked.contains(account);
+        person.always_shown = self.settings.followed.contains(account);
         for record in self.community.by_author(account) {
             let (name, time) = (nickname(record), record.header.time);
             if !name.is_empty() {

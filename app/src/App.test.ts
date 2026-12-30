@@ -25,6 +25,7 @@ const linux: Community = {
   records: 9,
   paused: false,
   receipts: 0,
+  hidden: 0,
 };
 
 let app: VueWrapper | undefined;
@@ -272,6 +273,8 @@ test("shows an account and lets the owner describe themselves", async () => {
         about: ["I fix routers.", time],
         split: false,
         hidden: account === "m" ? "You blocked this account." : null,
+        blocked: account === "m",
+        always_shown: false,
         written: [
           {
             community: linux.id,
@@ -310,6 +313,50 @@ test("shows an account and lets the owner describe themselves", async () => {
   await app.get("main form").trigger("submit");
   await flushPromises();
   expect(saved).toEqual(["I fix printers."]);
+});
+
+test("blocks accounts, follows lists and publishes one", async () => {
+  const spam = { account: "s", tag: "aaaa-bbbb-cccc-dddd", nickname: "spammer" };
+  const calls: unknown[] = [];
+  const list = { community: linux.id, publisher: "m", tag: author.tag, nickname: "mara", title: "Spam", time };
+  let accounts = [{ ...spam, communities: [linux.id] }];
+  let followed = false;
+  const app = await show({ communities: [linux] }, () => ({
+    blocks: () => ({ accounts, lists: [{ ...list, entries: [{ ...spam, reason: "Sells pills" }], followed }] }),
+    follow_list: ({ follow, publisher }) => {
+      calls.push([publisher, follow]);
+      followed = follow;
+    },
+    block: ({ account, blocked }) => {
+      calls.push([account, blocked]);
+      accounts = [];
+    },
+    write: ({ draft }) => void calls.push(draft),
+  }));
+  const press = async (text: string) => {
+    await app
+      .findAll("main button")
+      .find((b) => b.text() === text)!
+      .trigger("click");
+    await flushPromises();
+  };
+  await app.get(".gear").trigger("click");
+  await press("Blocked accounts and lists");
+  expect(app.get("details").text()).toContain("Sells pills");
+  await press("Follow");
+  expect(app.get("main").text()).toContain("Stop following");
+  await press("Publish your own list");
+  await app.get("#list-title").setValue("My spam list");
+  await app.get("[aria-label='Why spammer is listed']").setValue("Ads");
+  await app.get("main form").trigger("submit");
+  await flushPromises();
+  await press("Unblock");
+  expect(app.get("main").text()).toContain("You block nobody.");
+  expect(calls).toEqual([
+    ["m", true],
+    { kind: "blocklist", title: "My spam list", entries: [{ account: "s", reason: "Ads", example: null }] },
+    ["s", false],
+  ]);
 });
 
 test("prints a thread, and nothing else", async () => {

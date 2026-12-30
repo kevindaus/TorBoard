@@ -2,7 +2,7 @@
 import { computed, nextTick, ref, useTemplateRef, watch } from "vue";
 import Ago from "./Ago.vue";
 import Avatar from "./Avatar.vue";
-import { getPerson, introduce, type Community, type Writing } from "./engine";
+import { alwaysShow, block, getPerson, introduce, type Community, type Writing } from "./engine";
 import { useLatest } from "./latest";
 import type { Place } from "./tabs";
 import { colorOf } from "./tag";
@@ -21,8 +21,11 @@ const { place, communities } = defineProps<{
 }>();
 const emit = defineEmits<{ go: [place: Place]; ready: []; changed: [] }>();
 
+/** Choices made here, which the page has to show at once. */
+const changes = ref(0);
 const { data, problem } = useLatest(() => {
-  void communities.map((c) => c.records);
+  void communities.map((c) => [c.records, c.hidden]);
+  void changes.value;
   return getPerson(place.person!.account, place.shown ?? PAGE);
 });
 watch(data, () => nextTick(() => emit("ready")), { once: true });
@@ -31,6 +34,14 @@ const name = computed(() => data.value?.names[0]?.[0] ?? place.person!.nickname)
 const older = computed(() => data.value?.names.slice(1).map(([name]) => name) ?? []);
 const revealed = ref(false);
 const nameOf = (id: string) => communities.find((c) => c.id === id)?.name ?? "";
+
+const { busy: choosing, problem: notChosen, run: runChoice } = useTask();
+const choose = (choice: () => Promise<unknown>) =>
+  runChoice(async () => {
+    await choice();
+    changes.value++;
+    emit("changed");
+  });
 
 const text = ref<string>();
 const box = useTemplateRef("box");
@@ -55,6 +66,9 @@ const save = () =>
           <span class="mono muted">{{ data.tag }}</span>
         </span>
         <button v-if="mine" class="button" @click="emit('go', { page: 'settings' })">Change nickname</button>
+        <button v-else class="button" :disabled="choosing" @click="choose(() => block(data!.account, !data!.blocked))">
+          {{ data.blocked ? "Unblock" : "Block" }}
+        </button>
       </div>
       <p v-if="older.length" class="muted">Also posted as {{ older.join(", ") }}</p>
       <p v-if="data.split" class="warning">
@@ -63,7 +77,15 @@ const save = () =>
       <p v-if="data.hidden" class="muted">
         {{ data.hidden }}
         <button class="link" @click="revealed = !revealed">{{ revealed ? "Hide again" : "Show" }}</button>
+        <button v-if="!data.blocked" class="link" @click="choose(() => alwaysShow(data!.account, true))">
+          Always show this account
+        </button>
       </p>
+      <p v-if="data.always_shown && !data.blocked" class="muted">
+        You always see this account, even if a block list names it.
+        <button class="link" @click="choose(() => alwaysShow(data!.account, false))">Use block lists again</button>
+      </p>
+      <p v-if="notChosen" role="alert">{{ notChosen.message }}</p>
       <template v-if="!data.hidden || revealed">
         <form v-if="text !== undefined" class="reply" @submit.prevent="save">
           <label for="about">About you</label>

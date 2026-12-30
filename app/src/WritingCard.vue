@@ -14,6 +14,7 @@ const title = computed(() => {
 const DOING: Partial<Record<Writing["draft"]["kind"], string>> = {
   edit: "Saving your edit…",
   take_back: "Taking it back…",
+  blocklist: "Publishing your block list…",
   profile: "Saving your profile…",
 };
 const doing = computed(() => DOING[writing.draft.kind] ?? "Posting…");

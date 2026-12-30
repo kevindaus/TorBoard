@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 use torboard_core::{
     Body, Record, RecordId, Time,
-    record::{Edit, MainTopic, Post, Profile, Reference, Retract, Topic},
+    record::{BlockEntry, Blocklist, Edit, MainTopic, Post, Profile, Reference, Retract, Topic},
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -37,6 +37,11 @@ pub enum Draft {
     /// What the owner says about themselves in this community.
     Profile {
         text: String,
+    },
+    /// Replaces the owner's earlier list in this community.
+    Blocklist {
+        title: String,
+        entries: Vec<BlockEntry>,
     },
     Link {
         to: RecordId,
@@ -80,6 +85,10 @@ impl Draft {
             Self::Edit { to, text, .. } => Body::Edit(Edit { target: *to, text: tidy(text) }),
             Self::TakeBack { to, .. } => Body::Retract(Retract { target: *to }),
             Self::Profile { text } => Body::Profile(Profile { nickname, text: tidy(text) }),
+            Self::Blocklist { title, entries } => {
+                let entry = |e: &BlockEntry| BlockEntry { reason: tidy(&e.reason), ..e.clone() };
+                Body::Blocklist(Blocklist { title: tidy(title), entries: entries.iter().map(entry).collect() })
+            }
             // No addresses, because this record is public and stays for good.
             Self::Link { to, label } => Body::Reference(Reference {
                 community: *to,

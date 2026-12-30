@@ -14,6 +14,8 @@ export interface Community {
   paused: boolean;
   /** Grows when another computer turns out to hold something written here. */
   receipts: number;
+  /** Accounts that the reader does not want to see here. */
+  hidden: number;
 }
 
 export interface MainTopic {
@@ -89,6 +91,10 @@ export interface Person {
   about: [text: string, time: string] | null;
   split: boolean;
   hidden: string | null;
+  /** The reader blocked it, whatever block lists say. */
+  blocked: boolean;
+  /** Block lists never hide it. */
+  always_shown: boolean;
   /** The latest first. */
   written: {
     community: string;
@@ -100,6 +106,24 @@ export interface Person {
     withdrawn: boolean;
   }[];
   total: number;
+}
+
+/** A block list that a member published. */
+export interface List {
+  community: string;
+  publisher: string;
+  tag: string;
+  nickname: string;
+  title: string;
+  time: string;
+  entries: { account: string; tag: string; nickname: string; reason: string }[];
+  followed: boolean;
+}
+
+/** Whom the owner hides, and the block lists on this computer. */
+export interface Blocks {
+  accounts: { account: string; tag: string; nickname: string; communities: string[] }[];
+  lists: List[];
 }
 
 export interface Me {
@@ -135,6 +159,8 @@ export type Draft =
   | { kind: "edit"; post: string; to: string; text: string }
   | { kind: "take_back"; post: string; to: string }
   | { kind: "profile"; text: string }
+  /** Replaces the owner's earlier list in this community. */
+  | { kind: "blocklist"; title: string; entries: { account: string; reason: string; example: null }[] }
   | { kind: "link"; to: string; label: string };
 
 /** Something being signed. The computer has to solve a puzzle first. */
@@ -210,6 +236,13 @@ export const getMainTopics = (community: string) => invoke<MainTopic[]>("main_to
 export const getPosts = (community: string, query: Query) => invoke<Posts>("posts", { community, query });
 export const getWhole = (community: string, post: string) => invoke<Whole>("whole", { community, post });
 export const getPerson = (account: string, limit: number) => invoke<Person>("person", { account, limit });
+export const getBlocks = () => invoke<Blocks>("blocks");
+/** Hides an account from the owner only, in every community. */
+export const block = (account: string, blocked: boolean) => invoke("block", { account, blocked });
+/** Keeps block lists from hiding an account. */
+export const alwaysShow = (account: string, always: boolean) => invoke("always_show", { account, always });
+export const followList = (community: string, publisher: string, follow: boolean) =>
+  invoke("follow_list", { community, publisher, follow });
 /** Shown wherever the owner has posted before. */
 export const introduce = (text: string) => invoke("introduce", { text });
 /** With 0 steps, only what this computer knows already. */

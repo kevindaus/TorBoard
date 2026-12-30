@@ -350,6 +350,8 @@ impl Replica {
         let _lock = self.folder.lock()?;
         self.settings = self.folder.load("settings.json")?;
         change(&mut self.settings);
+        // What was turned down before may be welcome now.
+        self.skipped.clear();
         Ok(self.folder.save("settings.json", &self.settings)?)
     }
 

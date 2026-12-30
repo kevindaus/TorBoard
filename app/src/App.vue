@@ -4,6 +4,7 @@ import ActivityPage from "./ActivityPage.vue";
 import AddCommunity from "./AddCommunity.vue";
 import Avatar from "./Avatar.vue";
 import BackupWords from "./BackupWords.vue";
+import BlocksPage from "./BlocksPage.vue";
 import Dialog from "./Dialog.vue";
 import {
   asProblem,
@@ -57,6 +58,7 @@ const pending = computed(() =>
   view.value.writing.filter(({ community, draft }) => {
     const { post, mainTopic } = here.value;
     if (community !== here.value.community || draft.kind === "link" || draft.kind === "profile") return false;
+    if (draft.kind === "blocklist") return false;
     if ("post" in draft) return draft.post === post?.id;
     return !post && (!mainTopic || draft.kind !== "post" || draft.main_topic === mainTopic);
   }),
@@ -83,7 +85,12 @@ const network = computed(() => {
   return connected ? `Connected to ${count(connected, "computer")}` : "Looking for others";
 });
 
-const PAGES = { map: "Explore communities", activity: "Activity", settings: "Settings" };
+const PAGES = {
+  map: "Explore communities",
+  activity: "Activity",
+  settings: "Settings",
+  blocks: "Blocked accounts and lists",
+};
 const name = (place: Place) =>
   place.page
     ? PAGES[place.page]
@@ -369,6 +376,15 @@ onUnmounted(() => {
           @changed="refresh"
           @backup="dialog = 'backup'"
           @tour="dialog = 'tour'"
+          @blocks="go({ page: 'blocks' })"
+        />
+        <BlocksPage
+          v-else-if="here.page === 'blocks' && view.me"
+          :communities="communities"
+          :me="view.me"
+          :writing="view.writing.filter((w) => w.draft.kind === 'blocklist')"
+          @go="go"
+          @changed="refresh"
         />
         <PersonPage
           v-else-if="here.person"

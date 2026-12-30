@@ -1029,6 +1029,20 @@ select {
   display: none;
 }
 
+.block-list .line {
+  padding: 0;
+  border: 0;
+}
+
+.listed {
+  display: grid;
+  gap: 6px;
+}
+
+summary {
+  cursor: pointer;
+}
+
 @media print {
   @page {
     margin: 18mm;

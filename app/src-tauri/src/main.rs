@@ -9,7 +9,7 @@ mod updates;
 mod vpn;
 
 use draft::Draft;
-use engine::{Activity, Engine, Problem, View, Ways};
+use engine::{Activity, Blocks, Engine, Problem, View, Ways};
 use map::Map;
 use std::{path::PathBuf, sync::Arc};
 use tauri::{Manager, RunEvent, State};
@@ -101,6 +101,26 @@ async fn whole(app: App<'_>, community: RecordId, post: RecordId) -> Result<Whol
 #[tauri::command]
 async fn person(app: App<'_>, account: AccountId, limit: usize) -> Result<Person, Problem> {
     wait(app, move |e| Ok(e.person(account, limit)?)).await
+}
+
+#[tauri::command]
+async fn blocks(app: App<'_>) -> Result<Blocks, Problem> {
+    wait(app, |e| Ok(e.blocks()?)).await
+}
+
+#[tauri::command]
+async fn block(app: App<'_>, account: AccountId, blocked: bool) -> Result<(), Problem> {
+    wait(app, move |e| Ok(e.block(account, blocked)?)).await
+}
+
+#[tauri::command]
+async fn always_show(app: App<'_>, account: AccountId, always: bool) -> Result<(), Problem> {
+    wait(app, move |e| Ok(e.always_show(account, always)?)).await
+}
+
+#[tauri::command]
+async fn follow_list(app: App<'_>, community: RecordId, publisher: AccountId, follow: bool) -> Result<(), Problem> {
+    wait(app, move |e| Ok(e.follow_list(community, publisher, follow)?)).await
 }
 
 #[tauri::command]
@@ -217,6 +237,10 @@ fn main() {
             whole,
             person,
             introduce,
+            blocks,
+            block,
+            always_show,
+            follow_list,
             explore,
             link_communities,
             write,

@@ -8,7 +8,7 @@ import UpdateChoice from "./UpdateChoice.vue";
 
 const { me } = defineProps<{ me: Me; folder: string }>();
 const release = defineModel<Release | null>("release", { required: true });
-const emit = defineEmits<{ changed: []; backup: []; tour: [] }>();
+const emit = defineEmits<{ changed: []; backup: []; tour: []; blocks: [] }>();
 const { busy, problem, run } = useTask();
 const nickname = ref(me.nickname);
 const saved = ref(false);
@@ -70,6 +70,13 @@ const copy = () =>
     <section>
       <h2>Connection</h2>
       <ConnectionChoice @changed="emit('changed')" />
+    </section>
+    <section>
+      <h2>Blocks</h2>
+      <p>Hide accounts, or follow a block list that another member keeps.</p>
+      <div class="bar">
+        <button class="button" @click="emit('blocks')">Blocked accounts and lists</button>
+      </div>
     </section>
     <section>
       <h2>Storage</h2>

@@ -11,7 +11,7 @@ use crate::{
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, BTreeSet, HashSet},
     fs::{self, File, TryLockError},
     net::{IpAddr, Ipv4Addr, UdpSocket},
     path::PathBuf,
@@ -27,7 +27,8 @@ use torboard_engine::{
     CommunityLink, Connect, Member, Replica, Role, Session,
     activity::Event,
     member::{Copy, Summary, Timing},
-    reading::{MainTopic, Person, Posts, Query, Whole},
+    reading::{List, MainTopic, Person, Posts, Query, Whole},
+    replica::Settings,
     session::my_id,
 };
 use torboard_net::{Address, Connection};
@@ -41,9 +42,9 @@ const MISTAKES_WITHIN: Duration = Duration::from_millis(500);
 /// As long as nicknames in records may be.
 const MAX_NICKNAME: usize = 40;
 const INVITE_ADDRESSES: usize = 4;
-/// How far the map can reach.
 /// A stored record can be read after about a second.
 const SHOWN_WITHIN: Duration = Duration::from_secs(5);
+/// How far the map can reach.
 const MAX_STEPS: u32 = 3;
 const LOOK_FOR_VPN_EVERY: Duration = Duration::from_secs(2);
 /// Members to try again the next time, for when nobody else can introduce them.
@@ -94,6 +95,22 @@ pub enum State {
     SigningUp,
     Running,
     Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Blocked {
+    pub account: AccountId,
+    pub tag: String,
+    pub nickname: String,
+    /// Where it wrote something.
+    pub communities: Vec<RecordId>,
+}
+
+/// Whom the owner hides, and the block lists on this computer.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Blocks {
+    pub accounts: Vec<Blocked>,
+    pub lists: Vec<List>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -642,6 +659,16 @@ impl Engine {
                 "Nobody who has this community answered. Ask the person who sent the link to keep TorBoard open, then try again."
             );
         }
+        // Whoever was blocked elsewhere stays blocked here.
+        let mut blocked = BTreeSet::new();
+        let mut followed = BTreeSet::new();
+        for community in member.communities() {
+            member.read(&community.id, |r| {
+                blocked.extend(r.settings.blocked.iter().copied());
+                followed.extend(r.settings.followed.iter().copied());
+            })?;
+        }
+        member.choose(&link.community, |s| (s.blocked, s.followed) = (blocked, followed))?;
         Ok(link.community)
     }
 
@@ -675,6 +702,73 @@ impl Engine {
         }
         person.written.truncate(limit);
         Ok(person)
+    }
+
+    pub fn blocks(&self) -> Result<Blocks> {
+        let member = self.member()?;
+        let mut accounts: BTreeMap<AccountId, Blocked> = BTreeMap::new();
+        let mut lists = Vec::new();
+        for community in member.communities() {
+            member.read(&community.id, |r| {
+                lists.extend(r.lists());
+                for account in &r.settings.blocked {
+                    let new = || Blocked {
+                        account: *account,
+                        tag: account.tag(),
+                        nickname: String::new(),
+                        communities: vec![],
+                    };
+                    let blocked = accounts.entry(*account).or_insert_with(new);
+                    if r.community.by_author(account).next().is_some() {
+                        blocked.communities.push(community.id);
+                    }
+                    if blocked.nickname.is_empty() {
+                        blocked.nickname = r.latest_name(account);
+                    }
+                }
+            })?;
+        }
+        Ok(Blocks { accounts: accounts.into_values().collect(), lists })
+    }
+
+    /// Hides an account from the owner in every community, or stops doing so.
+    pub fn block(&self, account: AccountId, blocked: bool) -> Result<()> {
+        ensure!(lock(&self.saved).account != Some(account), "This is your own account.");
+        self.choose_everywhere(|s| {
+            if blocked {
+                s.blocked.insert(account)
+            } else {
+                s.blocked.remove(&account)
+            };
+        })
+    }
+
+    /// Keeps block lists from hiding an account, or lets them again.
+    pub fn always_show(&self, account: AccountId, always: bool) -> Result<()> {
+        self.choose_everywhere(|s| {
+            if always {
+                s.followed.insert(account)
+            } else {
+                s.followed.remove(&account)
+            };
+        })
+    }
+
+    fn choose_everywhere(&self, change: impl Fn(&mut Settings)) -> Result<()> {
+        let member = self.member()?;
+        member.communities().iter().try_for_each(|c| member.choose(&c.id, &change))
+    }
+
+    /// Hides the accounts on a member's block list, or stops doing so.
+    pub fn follow_list(&self, community: RecordId, publisher: AccountId, follow: bool) -> Result<()> {
+        ensure!(lock(&self.saved).account != Some(publisher), "This is your own list.");
+        self.member()?.choose(&community, |s| {
+            if follow {
+                s.lists.insert(publisher)
+            } else {
+                s.lists.remove(&publisher)
+            };
+        })
     }
 
     /// Changes what the owner says about themselves, wherever they have
@@ -845,6 +939,7 @@ mod tests {
     use super::*;
     use crate::map::Known;
     use std::{collections::HashMap, path::Path};
+    use torboard_core::record::BlockEntry;
     use torboard_engine::activity::What;
 
     #[derive(Default)]
@@ -1036,6 +1131,47 @@ mod tests {
         let person = kevin.person(account, 0).unwrap();
         assert_eq!(person.names.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["marie", "mara"]);
         assert_eq!((person.about.unwrap().0.as_str(), person.written.len(), person.total), ("I fix routers.", 0, 1));
+        kevin.stop().await;
+        mara.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn blocks_and_block_lists_hide_accounts() {
+        let (first, second) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (kevin, mara) = tokio::join!(online(first.path(), "kevin"), online(second.path(), "mara"));
+        kevin.found_with("Linux", "", 0).await.unwrap();
+        kevin.found_with("Games", "", 0).await.unwrap();
+        let view = until(&kevin, |v| v.communities.len() == 2).await;
+        let ids: Vec<_> = view.communities.iter().map(|c| c.id).collect();
+        let peers = kevin.member().unwrap().network().addresses().await;
+        let peers: Vec<_> = peers.into_iter().filter(|a| a.to_string().starts_with("/ip4/127.")).collect();
+        let link = |community| CommunityLink { community, peers: peers.clone() }.to_string();
+        mara.join(&link(ids[0])).await.unwrap();
+
+        let me = |view: View| view.me.unwrap().account;
+        let (kevins, spammer) = (me(kevin.view().await), Account::create().0.id());
+        let draft = Draft::Post { main_topic: None, title: "Hello".into(), text: "Hi".into() };
+        kevin.write(ids[0], draft).unwrap();
+        until(&mara, |v| v.communities[0].topics == 1).await;
+        let query = Query { limit: 10, ..Default::default() };
+        mara.block(kevins, true).unwrap();
+        assert!(mara.block(me(mara.view().await), true).is_err());
+        assert_eq!(mara.posts(ids[0], &query).unwrap().hidden, 1);
+        mara.join(&link(ids[1])).await.unwrap();
+        let blocked = mara.blocks().unwrap().accounts;
+        assert_eq!((blocked.len(), blocked[0].nickname.as_str()), (1, "kevin"));
+        assert!(mara.view().await.communities.iter().all(|c| c.hidden == 1), "also where it joined later");
+        mara.block(kevins, false).unwrap();
+        assert_eq!(mara.posts(ids[0], &query).unwrap().hidden, 0);
+
+        let entry = BlockEntry { account: spammer, reason: "Ads".into(), example: None };
+        kevin.write(ids[0], Draft::Blocklist { title: "Spam".into(), entries: vec![entry] }).unwrap();
+        until(&mara, |_| !mara.blocks().unwrap().lists.is_empty()).await;
+        assert!(!mara.blocks().unwrap().lists[0].followed);
+        mara.follow_list(ids[0], kevins, true).unwrap();
+        assert_eq!(mara.person(spammer, 0).unwrap().hidden.unwrap(), "Hidden by the list “Spam”: Ads");
+        mara.always_show(spammer, true).unwrap();
+        assert_eq!(mara.person(spammer, 0).unwrap().hidden, None);
         kevin.stop().await;
         mara.stop().await;
     }

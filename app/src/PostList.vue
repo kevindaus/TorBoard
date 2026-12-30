@@ -18,6 +18,7 @@ const showHidden = ref(false);
 
 const { data, problem } = useLatest(() => {
   void community.records;
+  void community.hidden;
   return getPosts(community.id, {
     main_topic: place.mainTopic ?? null,
     sort: sort.value,

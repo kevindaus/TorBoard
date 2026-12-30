@@ -30,6 +30,7 @@ const takeBack = (to: string) =>
 
 const { data, problem } = useLatest(() => {
   void community.records;
+  void community.hidden;
   void community.receipts;
   return getWhole(community.id, post);
 });
