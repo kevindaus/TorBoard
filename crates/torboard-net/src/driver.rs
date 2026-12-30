@@ -32,6 +32,14 @@ const KAD: StreamProtocol = StreamProtocol::new("/torboard/kad/1");
 const MAX_RELAYS: usize = 2;
 /// Connections one home may open to this peer, out of 256 for everyone.
 const MAX_FROM_ONE_HOME: usize = 16;
+/// Members of each community to stay connected to. With fewer, posts would
+/// stop when the one that introduced everybody goes offline.
+const MEMBERS_WANTED: usize = 6;
+/// How long a relayed connection stays after a direct one replaced it, so that
+/// what is under way on it can finish.
+const RELAYED_STAYS: Duration = Duration::from_secs(10);
+/// Longest wait for connections to close when stopping.
+const GOODBYE: Duration = Duration::from_secs(1);
 
 use behaviour::{Behaviour, BehaviourEvent};
 
@@ -58,6 +66,7 @@ mod behaviour {
 
 /// Work that finished outside the network loop.
 enum Done {
+    Replaced(PeerId),
     Answer(Protocol, ResponseChannel<Vec<u8>>, Option<Vec<u8>>),
     Judged(gossipsub::MessageId, PeerId, Verdict),
 }
@@ -72,6 +81,8 @@ pub struct Driver {
     requests: HashMap<OutboundRequestKey, oneshot::Sender<Result<Vec<u8>>>>,
     dials: HashMap<libp2p::swarm::ConnectionId, oneshot::Sender<Result<()>>>,
     lookups: HashMap<kad::QueryId, (HashSet<PeerId>, oneshot::Sender<Vec<PeerId>>)>,
+    /// Searches for more members to connect to, and how many are still wanted.
+    meetings: HashMap<kad::QueryId, usize>,
     connections: HashMap<libp2p::swarm::ConnectionId, Connection>,
     relays: HashSet<PeerId>,
     advertised: HashSet<Vec<u8>>,
@@ -146,6 +157,9 @@ fn behaviour(
     let relay_config = relay::Config {
         max_circuit_bytes: 8 * 1024 * 1024,
         max_circuit_duration: Duration::from_secs(10 * 60),
+        // Most are only held for the seconds it takes to connect directly.
+        max_circuits: 128,
+        max_circuits_per_peer: 8,
         ..Default::default()
     };
     let limits = ConnectionLimits::default()
@@ -219,6 +233,7 @@ impl Driver {
             requests: HashMap::new(),
             dials: HashMap::new(),
             lookups: HashMap::new(),
+            meetings: HashMap::new(),
             connections: HashMap::new(),
             relays: HashSet::new(),
             advertised: HashSet::new(),
@@ -234,6 +249,7 @@ impl Driver {
             tokio::select! {
                 command = self.commands.recv() => match command {
                     Some(Command::Stop(done)) => {
+                        self.say_goodbye().await;
                         drop(self);
                         _ = done.send(());
                         return;
@@ -251,6 +267,20 @@ impl Driver {
                 _ = soon.tick(), if self.listings_stale => self.advertise_all(),
             }
         }
+    }
+
+    /// Without this, others only notice after a while that this peer is gone.
+    async fn say_goodbye(&mut self) {
+        let peers: Vec<_> = self.swarm.connected_peers().copied().collect();
+        for peer in peers {
+            _ = self.swarm.disconnect_peer_id(peer);
+        }
+        let closed = async {
+            while self.swarm.network_info().num_peers() > 0 {
+                self.swarm.select_next_some().await;
+            }
+        };
+        _ = tokio::time::timeout(GOODBYE, closed).await;
     }
 
     fn requests_for(&mut self, protocol: Protocol) -> &mut request_response::Behaviour<Bytes> {
@@ -304,6 +334,15 @@ impl Driver {
                 let id = self.swarm.behaviour_mut().kad.get_providers(key.into());
                 self.lookups.insert(id, (HashSet::new(), reply));
             }
+            Command::Meet { topic, key } => {
+                let topic = gossipsub::IdentTopic::new(topic).hash();
+                let gossip = &self.swarm.behaviour().gossip;
+                let connected = gossip.all_peers().filter(|(_, topics)| topics.contains(&&topic)).count();
+                if connected < MEMBERS_WANTED {
+                    let id = self.swarm.behaviour_mut().kad.get_providers(key.into());
+                    self.meetings.insert(id, MEMBERS_WANTED - connected);
+                }
+            }
             Command::Connections(reply) => _ = reply.send(self.connections.values().cloned().collect()),
             Command::Addresses(reply) => {
                 let me = *self.swarm.local_peer_id();
@@ -328,6 +367,15 @@ impl Driver {
 
     fn done(&mut self, done: Done) {
         match done {
+            Done::Replaced(peer) => {
+                if self.connections.values().any(|c| c.peer == peer && !c.relayed) {
+                    let relayed =
+                        self.connections.iter().filter(|(_, c)| c.peer == peer && c.relayed).map(|(id, _)| *id);
+                    for id in relayed.collect::<Vec<_>>() {
+                        self.swarm.close_connection(id);
+                    }
+                }
+            }
             Done::Answer(protocol, channel, Some(bytes)) => {
                 _ = self.requests_for(protocol).send_response(channel, bytes);
             }
@@ -374,6 +422,7 @@ impl Driver {
                 }
             }
             SwarmEvent::OutgoingConnectionError { connection_id, error, .. } => {
+                tracing::debug!(%error, "could not connect");
                 if let Some(reply) = self.dials.remove(&connection_id) {
                     _ = reply.send(Err(error.into()));
                 }
@@ -415,6 +464,24 @@ impl Driver {
                 ..
             }) => {
                 let me = *self.swarm.local_peer_id();
+                // Their addresses are only known while the search goes on.
+                if let (Some(wanted), Ok(kad::GetProvidersOk::FoundProviders { providers, .. })) =
+                    (self.meetings.get_mut(&id), &result)
+                {
+                    tracing::debug!(found = providers.len(), wanted, "looked for more members");
+                    for peer in providers.iter().filter(|p| **p != me) {
+                        if *wanted == 0 || self.swarm.is_connected(peer) {
+                            continue;
+                        }
+                        match self.swarm.dial(*peer) {
+                            Ok(()) => *wanted -= 1,
+                            Err(error) => tracing::debug!(%peer, %error, "could not connect to a member"),
+                        }
+                    }
+                }
+                if step.last {
+                    self.meetings.remove(&id);
+                }
                 if let (Some((found, _)), Ok(kad::GetProvidersOk::FoundProviders { providers, .. })) =
                     (self.lookups.get_mut(&id), result)
                 {
@@ -436,7 +503,12 @@ impl Driver {
             }
             BehaviourEvent::Dcutr(event) => match event.result {
                 Ok(_) => {
-                    tracing::info!(peer = %event.remote_peer_id, "direct connection made through the router");
+                    let peer = event.remote_peer_id;
+                    tracing::info!(%peer, "direct connection made through the router");
+                    self.outside.push(Box::pin(async move {
+                        tokio::time::sleep(RELAYED_STAYS).await;
+                        Done::Replaced(peer)
+                    }));
                     self.pass_on(Incoming::Direct(event.remote_peer_id));
                 }
                 Err(error) => tracing::info!(peer = %event.remote_peer_id, %error, "no direct connection"),

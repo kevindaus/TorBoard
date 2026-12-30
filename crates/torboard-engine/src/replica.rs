@@ -5,7 +5,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, hash_map::Entry},
-    fs,
+    fs, mem,
     ops::Bound::Excluded,
     sync::{Arc, atomic::AtomicBool},
 };
@@ -20,6 +20,10 @@ use torboard_store::{Folder, Home, Lock};
 
 /// How long an account counts as new, measured from when this peer first saw it.
 pub const NEW_ACCOUNT_DAYS: i64 = 7;
+/// How many seconds after its arrival a record may still go around live.
+const STILL_NEW: i64 = 10 * 60;
+/// More than this waits for the usual syncs.
+const MAX_UNCONFIRMED: usize = 100;
 /// References on a community card.
 pub const CARD_REFERENCES: usize = 64;
 
@@ -65,6 +69,7 @@ pub struct Received {
     /// From accounts on a list the owner follows.
     pub refused: usize,
     pub waiting: usize,
+    pub known: Vec<RecordId>,
     /// Broken or forged. The sender should have known better.
     pub bad: Vec<Error>,
 }
@@ -119,6 +124,8 @@ pub struct Replica {
     /// Records turned down, so that they are not fetched again on every sync.
     skipped: HashSet<RecordId>,
     receipts: Receipts,
+    /// Records by other programs that `refresh` has not told about yet.
+    noticed: Vec<Arc<Record>>,
 }
 
 impl Replica {
@@ -161,6 +168,7 @@ impl Replica {
             segments: BTreeMap::new(),
             sealed: HashSet::new(),
             skipped: HashSet::new(),
+            noticed: Vec::new(),
         };
         replica.refresh(Time::now())?;
         Ok(replica)
@@ -174,14 +182,16 @@ impl Replica {
         &self.folder
     }
 
-    /// Picks up what other programs using the same folder have changed.
+    /// Picks up what other programs using the same folder have changed. Tells
+    /// about each of their records once, whatever read it first.
     pub fn refresh(&mut self, now: Time) -> Result<Vec<Arc<Record>>> {
         let folder = self.folder.clone();
         let lock = folder.lock()?;
-        self.refresh_locked(&lock, now)
+        self.refresh_locked(&lock, now)?;
+        Ok(mem::take(&mut self.noticed))
     }
 
-    fn refresh_locked(&mut self, _: &Lock, now: Time) -> Result<Vec<Arc<Record>>> {
+    fn refresh_locked(&mut self, _: &Lock, now: Time) -> Result<()> {
         let settings = self.folder.load("settings.json")?;
         if self.settings != settings {
             self.settings = settings;
@@ -224,7 +234,8 @@ impl Replica {
         added.extend(self.take(lines.iter().filter_map(|l| Record::parse(l).ok()), now).added);
         // A folder from before arrivals were kept has only the claimed times.
         self.note_arrivals(&added, |r| if has_arrivals { now } else { r.header.time })?;
-        Ok(added)
+        self.noticed.extend(added);
+        Ok(())
     }
 
     /// Checks records from another peer and stores the good ones.
@@ -256,10 +267,11 @@ impl Replica {
     fn take(&mut self, records: impl IntoIterator<Item = Record>, now: Time) -> Received {
         let mut received = Received::default();
         for record in records {
+            let id = record.id;
             match self.community.insert(record, now) {
                 Ok(Outcome::Added(added)) => received.added.extend(added),
                 Ok(Outcome::Waiting(_) | Outcome::Early) => received.waiting += 1,
-                Ok(Outcome::Known) => {}
+                Ok(Outcome::Known) => received.known.push(id),
                 Err(error) => received.bad.push(error),
             }
         }
@@ -343,7 +355,7 @@ impl Replica {
     pub fn write(&mut self, account: &Account, body: Body, now: Time) -> Result<Arc<Record>> {
         let folder = self.folder.clone();
         loop {
-            self.refresh(now)?;
+            self.refresh_locked(&folder.lock()?, now)?;
             let draft = self.community.draft(&account.id(), now);
             let record =
                 draft.finish(account, body.clone(), &AtomicBool::new(false))?.context("the puzzle was cancelled")?;
@@ -491,6 +503,24 @@ impl Replica {
     /// Leaves out records already held or turned down.
     pub fn wanted(&self, ids: Vec<RecordId>) -> Vec<RecordId> {
         ids.into_iter().filter(|id| !self.community.knows(id) && !self.skipped.contains(id)).collect()
+    }
+
+    /// Whether a line that just arrived live goes on to others. One that a sync
+    /// brought moments before does too, because others may depend on this peer
+    /// for it.
+    pub fn spreads(&self, received: &Received, line: &str, now: Time) -> bool {
+        let lately = |r: &&Arc<Record>| now.0 - self.arrival(r).0 < STILL_NEW;
+        let known = received.known.iter().filter_map(|id| self.community.get(id)).filter(lately);
+        received.added.iter().chain(known).any(|r| r.line == line && self.passes_on(r, now))
+    }
+
+    /// This account's records that no other computer is known to hold, oldest
+    /// first.
+    pub fn unconfirmed(&self) -> Vec<String> {
+        let Some(me) = &self.me else { return Vec::new() };
+        let own = self.community.by_author(me).filter(|r| r.id != self.community.id && self.receipts(r) == Some(0));
+        let newest: Vec<_> = own.rev().take(MAX_UNCONFIRMED).map(|r| r.line.clone()).collect();
+        newest.into_iter().rev().collect()
     }
 
     /// Whether a record that just arrived may be passed on right away.

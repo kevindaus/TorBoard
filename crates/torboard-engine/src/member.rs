@@ -16,6 +16,7 @@ use std::{
     collections::{HashMap, HashSet},
     fs::File,
     io::{Read, Seek, SeekFrom},
+    mem,
     net::SocketAddr,
     sync::{Arc, Mutex, MutexGuard},
     time::{Duration, Instant},
@@ -79,6 +80,11 @@ enum FetchRequest {
     Segment { community: RecordId, sha256: RecordId, offset: u64 },
 }
 
+/// Waits between looking for more members to connect to, growing from the first
+/// to the second.
+const MEET_FIRST: Duration = Duration::from_secs(4);
+const MEET_EVERY: Duration = Duration::from_secs(2 * 60);
+
 #[derive(Debug, Clone)]
 pub struct Timing {
     pub sync_every: Duration,
@@ -97,6 +103,8 @@ struct Joined {
     replica: Mutex<Replica>,
     links: Mutex<Links>,
     syncing: Mutex<Syncing>,
+    /// Lines written here that still have to be sent out.
+    unsent: Mutex<Vec<String>>,
 }
 
 #[derive(Default)]
@@ -275,6 +283,8 @@ impl Member {
         let syncing = tokio::spawn(async move { member.keep_syncing().await });
         let member = self.clone();
         let asking = tokio::spawn(async move { member.ask_for_receipts().await });
+        let member = self.clone();
+        let meeting = tokio::spawn(async move { member.meet_others().await });
         while let Some(event) = incoming.recv().await {
             let member = self.clone();
             tokio::spawn(async move {
@@ -286,6 +296,7 @@ impl Member {
         watching.abort();
         syncing.abort();
         asking.abort();
+        meeting.abort();
     }
 
     fn joined(&self, community: &RecordId) -> Option<Arc<Joined>> {
@@ -331,11 +342,22 @@ impl Member {
             if self.joined(&id).is_none() {
                 let replica = block_in_place(|| Replica::open(&self.home, &id, self.me))?;
                 tracing::info!(community = %id, records = replica.community.len(), "opened");
-                let joined =
-                    Joined { replica: Mutex::new(replica), links: Mutex::default(), syncing: Mutex::default() };
+                let joined = Joined {
+                    // Written while offline, perhaps.
+                    unsent: Mutex::new(replica.unconfirmed()),
+                    replica: Mutex::new(replica),
+                    links: Mutex::default(),
+                    syncing: Mutex::default(),
+                };
                 lock(&self.joined).insert(id, Arc::new(joined));
                 self.network.join(topic(&id)).await;
                 self.network.advertise(members_key(&id)).await;
+            }
+        }
+        for (id, joined) in self.all_open() {
+            let unsent = mem::take(&mut *lock(&joined.unsent));
+            for line in unsent {
+                self.send(&id, &joined, line).await;
             }
         }
         for (id, joined) in self.all_joined() {
@@ -349,7 +371,7 @@ impl Member {
             let records = lines.len();
             let mut all_sent = true;
             for line in lines {
-                let sent = self.network.publish(topic(&id), line.into_bytes()).await;
+                let sent = self.send(&id, &joined, line).await;
                 tracing::info!(community = %id, sent, "new record from this computer");
                 all_sent &= sent;
             }
@@ -363,6 +385,28 @@ impl Member {
             }
         }
         Ok(())
+    }
+
+    /// Sends a line to connected members, or keeps it for later if there are none.
+    async fn send(&self, id: &RecordId, joined: &Joined, line: String) -> bool {
+        let sent = self.network.publish(topic(id), line.clone().into_bytes()).await;
+        if !sent {
+            lock(&joined.unsent).push(line);
+        }
+        sent
+    }
+
+    /// Stays connected to several members of each community, so that no single
+    /// one of them is needed.
+    async fn meet_others(&self) {
+        let mut wait = MEET_FIRST;
+        loop {
+            tokio::time::sleep(wait.mul_f64(rand::random_range(0.75..1.25))).await;
+            for (id, _) in self.all_open() {
+                self.network.meet(topic(&id), members_key(&id)).await;
+            }
+            wait = (wait * 2).min(MEET_EVERY);
+        }
     }
 
     async fn keep_syncing(&self) {
@@ -476,9 +520,11 @@ impl Member {
             let now = Time::now();
             match replica.receive(&[line.to_owned()], now) {
                 Ok(received) if !received.bad.is_empty() => Verdict::Reject,
-                Ok(received) if received.added.iter().any(|r| r.line == line && replica.passes_on(r, now)) => {
+                Ok(received) if replica.spreads(&received, line, now) => {
                     tracing::info!("new record, passed on");
-                    self.log.note(What::Arrived { community, records: received.added.len() }, now);
+                    if !received.added.is_empty() {
+                        self.log.note(What::Arrived { community, records: received.added.len() }, now);
+                    }
                     Verdict::Accept
                 }
                 Ok(_) => Verdict::Ignore,

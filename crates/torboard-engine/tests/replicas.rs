@@ -463,3 +463,47 @@ fn evidence_can_be_checked_without_torboard() {
     let (good, said) = check();
     assert!(!good && said.contains("3 correct, 1 wrong"), "{said}");
 }
+
+#[test]
+fn a_record_from_another_program_is_noticed_even_when_others_arrive_first() {
+    let a = Member::founder();
+    let mut b = Member::joins(&a, START);
+    let theirs = b.topic("from b", later(1));
+    let line = b.replica.community.get(&theirs).unwrap().line.clone();
+
+    // The app watches the folder while another program writes to it.
+    let Member { account, replica: mut watching, dir } = a;
+    let home = Home::open(dir.path()).unwrap();
+    let mut writing = Replica::open(&home, &watching.community.id, Some(account.id())).unwrap();
+    let body = Topic { nickname: "a".into(), main_topic: None, title: "mine".into(), text: "x".into(), files: vec![] };
+    let mine = writing.write(&account, Body::Topic(body), later(1)).unwrap().id;
+    watching.receive(&[line], later(1)).unwrap();
+    let noticed: Vec<_> = watching.refresh(later(1)).unwrap().iter().map(|r| r.id).collect();
+    assert_eq!(noticed, [mine], "it still has to be sent out");
+    assert!(watching.refresh(later(1)).unwrap().is_empty());
+}
+
+#[test]
+fn a_record_that_a_sync_brought_first_is_still_passed_on() {
+    let mut a = Member::founder();
+    let mut b = Member::joins(&a, START);
+    let id = a.topic("hello", START);
+    b.pull(&a, START);
+    let line = a.replica.community.get(&id).unwrap().line.clone();
+    let mut spreads = |now| {
+        let received = b.replica.receive(std::slice::from_ref(&line), now).unwrap();
+        b.replica.spreads(&received, &line, now)
+    };
+    assert!(spreads(Time(START.0 + 60)));
+    assert!(!spreads(later(1)), "nobody can make old records go around again");
+}
+
+#[test]
+fn what_nobody_has_yet_waits_to_be_sent() {
+    let mut a = Member::founder();
+    let id = a.topic("written offline", START);
+    let line = a.replica.community.get(&id).unwrap().line.clone();
+    assert_eq!(a.replica.unconfirmed(), [line]);
+    a.replica.confirm("someone", [id]).unwrap();
+    assert!(a.replica.unconfirmed().is_empty());
+}

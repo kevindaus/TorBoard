@@ -131,6 +131,7 @@ enum Command {
     Advertise(Vec<u8>),
     Withdraw(Vec<u8>),
     Find(Vec<u8>, oneshot::Sender<Vec<Peer>>),
+    Meet { topic: String, key: Vec<u8> },
     Connections(oneshot::Sender<Vec<Connection>>),
     Addresses(oneshot::Sender<Vec<Address>>),
     Stop(oneshot::Sender<()>),
@@ -201,6 +202,12 @@ impl Network {
 
     pub async fn find(&self, key: Vec<u8>) -> Vec<Peer> {
         self.ask(|r| Command::Find(key, r)).await.unwrap_or_default()
+    }
+
+    /// Connects to more peers listed under a key, unless enough that joined
+    /// the topic are connected already.
+    pub async fn meet(&self, topic: String, key: Vec<u8>) {
+        self.tell(Command::Meet { topic, key }).await;
     }
 
     pub async fn connections(&self) -> Vec<Connection> {
