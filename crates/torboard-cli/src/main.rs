@@ -237,8 +237,8 @@ struct Connect {
     /// Do not look for peers on the local network.
     #[arg(long)]
     no_local: bool,
-    /// Use only this network interface, such as a VPN's (Linux only). TorBoard
-    /// goes offline if it drops, and needs a restart once it is back. Implies
+    /// Use only this network interface, such as a VPN's. TorBoard goes
+    /// offline if it drops, and needs a restart once it is back. Implies
     /// --no-dht and --no-local, which would use the normal connection.
     #[arg(long)]
     only_device: Option<String>,

@@ -182,12 +182,14 @@ cargo test -p torboard-app             # the app, after `npm run build` in app
 sudo tests/phase2.sh                   # real programs behind pretend home routers
 sudo STRICT=1 tests/phase2.sh          # the same with stricter routers
 sudo tests/vpn.sh                      # nothing leaks when a VPN drops
+sudo tests/vpn-macos.sh                # the same on a Mac, with wireguard-go
+tests/vpn-windows.ps1                  # the same on Windows, with WireGuard
 sudo tests/many.py 30                  # many real copies at once
 cargo run --release --example puzzle -p torboard-core
 cargo run --release --example large -p torboard-engine
 ```
 
-The scripts in `tests` need Linux and a finished `cargo build`.
+Unless noted, the scripts in `tests` need Linux and a finished `cargo build`.
 
 ## Layout
 
@@ -195,9 +197,10 @@ The scripts in `tests` need Linux and a finished `cargo build`.
 |---|---|
 | `torboard-core` | The rules. No network and no disk. |
 | `torboard-store` | Files on disk |
+| `torboard-device` | Finding VPNs, and keeping sockets to one |
 | `torboard-net` | Finding members and talking to them, with libp2p |
 | `torboard-torrent` | History files over BitTorrent, with librqbit |
-| `torboard-engine` | Joins the four above into a working member |
+| `torboard-engine` | Joins the five above into a working member |
 | `torboard-cli` | The `torboard` command |
 | `app/src-tauri` | The app's window and its link to the engine |
 | `app/src` | What the window shows, in Vue |
