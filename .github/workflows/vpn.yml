@@ -1,0 +1,45 @@
+# Drops a real VPN connection and checks that nothing leaves beside it. Linux
+# has the same check in tests/vpn.sh, which needs a more elaborate network.
+name: VPN
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - crates/torboard-device/**
+      - crates/torboard-net/**
+      - crates/torboard-engine/src/session.rs
+      - vendor/libp2p-quic/**
+      - tests/vpn-*
+      - .github/workflows/vpn.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  drop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macOS, os: macos-15 }
+          - { name: Windows, os: windows-latest }
+    name: VPN drops on ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build -p torboard-cli
+      - run: cargo build -p torboard-device --example send
+      - if: runner.os == 'macOS'
+        run: brew install wireguard-go && sudo --preserve-env=PATH tests/vpn-macos.sh
+      - if: runner.os == 'Windows'
+        run: |
+          choco install wireguard --no-progress -y
+          tests/vpn-windows.ps1

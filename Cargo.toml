@@ -14,6 +14,7 @@ repository = "https://github.com/kevindaus/TorBoard"
 
 [workspace.dependencies]
 torboard-core = { path = "crates/torboard-core" }
+torboard-device = { path = "crates/torboard-device" }
 torboard-store = { path = "crates/torboard-store" }
 torboard-net = { path = "crates/torboard-net" }
 torboard-torrent = { path = "crates/torboard-torrent" }

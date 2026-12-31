@@ -42,7 +42,7 @@ type Answers = Record<string, (args: any) => unknown>;
 /** Mounts the app on a pretend engine. `answers` can change `view` as they go. */
 async function show(change: Partial<View>, answers: (view: View) => Answers = () => ({})) {
   const view = { ...running, ...change };
-  const ways: Ways = { supported: true, vpns: [], only: null };
+  const ways: Ways = { vpns: [], only: null };
   const updates: Updates = { version: "0.1.0", possible: true, automatic: true, vpn_only: false };
   const nothing = {
     ways: () => ways,
@@ -621,7 +621,7 @@ test("shows activity, and pauses a community", async () => {
 });
 
 test("changes the nickname and keeps to a VPN", async () => {
-  const ways: Ways = { supported: true, vpns: ["wg0"], only: null };
+  const ways: Ways = { vpns: ["wg0"], only: null };
   const app = await show({}, (view) => ({
     ways: () => ({ ...ways }),
     rename: ({ nickname }) => void (view.me = { ...view.me!, nickname }),

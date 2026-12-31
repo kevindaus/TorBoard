@@ -83,7 +83,9 @@ impl Session {
             device: connect.only_device.clone(),
         };
         let (network, incoming) = Network::start(options)?;
-        let torrents = if connect.offline {
+        // The BitTorrent library cannot keep to one device on Windows. History
+        // then comes from members directly.
+        let torrents = if connect.offline || (cfg!(windows) && connect.only_device.is_some()) {
             None
         } else {
             let options = torboard_torrent::Options {

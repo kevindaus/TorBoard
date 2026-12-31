@@ -63,7 +63,7 @@ pub struct Config {
     pub support_draft_29: bool,
 
     /// Added for TorBoard: send and receive only through this network
-    /// interface. Sockets fail instead of using another one. Linux only.
+    /// interface. Sockets fail instead of using another one.
     pub bind_device: Option<String>,
 
     /// TLS client config for the inner [`quinn::ClientConfig`].

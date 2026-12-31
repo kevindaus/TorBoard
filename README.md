@@ -40,7 +40,7 @@ There is no release yet. You can [build the app yourself](#build-the-desktop-app
 
 1. Type a nickname and select **Create account**. The account is a secret key made on your computer. There is no password.
 2. Write down the 12 words on paper. They are the only way back into your account if you lose this computer, and anyone who has them can post as you.
-3. Choose how to connect. Other members can see your IP address, so turn on a VPN first if you mind that. On Linux, TorBoard can also refuse to connect without the VPN.
+3. Choose how to connect. Other members can see your IP address, so turn on a VPN first if you mind that. TorBoard can also refuse to connect without the VPN.
 4. Select **Continue and go online**. A short tour then shows you around the window.
 
 Next to your nickname is a tag such as `13a5-48f8-7a1f-b46c`. Anyone can copy your nickname, but not your tag.
@@ -182,12 +182,14 @@ cargo test -p torboard-app             # the app, after `npm run build` in app
 sudo tests/phase2.sh                   # real programs behind pretend home routers
 sudo STRICT=1 tests/phase2.sh          # the same with stricter routers
 sudo tests/vpn.sh                      # nothing leaks when a VPN drops
+sudo tests/vpn-macos.sh                # the same on a Mac, with wireguard-go
+tests/vpn-windows.ps1                  # the same on Windows, with WireGuard
 sudo tests/many.py 30                  # many real copies at once
 cargo run --release --example puzzle -p torboard-core
 cargo run --release --example large -p torboard-engine
 ```
 
-The scripts in `tests` need Linux and a finished `cargo build`.
+Unless noted, the scripts in `tests` need Linux and a finished `cargo build`.
 
 ## Layout
 
@@ -195,9 +197,10 @@ The scripts in `tests` need Linux and a finished `cargo build`.
 |---|---|
 | `torboard-core` | The rules. No network and no disk. |
 | `torboard-store` | Files on disk |
+| `torboard-device` | Finding VPNs, and keeping sockets to one |
 | `torboard-net` | Finding members and talking to them, with libp2p |
 | `torboard-torrent` | History files over BitTorrent, with librqbit |
-| `torboard-engine` | Joins the four above into a working member |
+| `torboard-engine` | Joins the five above into a working member |
 | `torboard-cli` | The `torboard` command |
 | `app/src-tauri` | The app's window and its link to the engine |
 | `app/src` | What the window shows, in Vue |
@@ -210,7 +213,7 @@ The scripts in `tests` need Linux and a finished `cargo build`.
 - Requests to the shared index that helps members find each other have no limit of their own.
 - Posts written during a long time offline look the same as posts with a false date. Other members store them all, but pass on only 10 a day.
 - History files are packed only when you run `segment seal`, and are not merged into larger ones.
-- `--only-device` works on Linux only.
+- With `--only-device` on Windows, BitTorrent stays off, and history comes from members directly. On a Mac, a VPN may get another name (such as `utun5`) after it reconnects, and then has to be chosen again.
 - With `--only-device`, a VPN's own kill switch is still needed: once TorBoard has closed, the operating system may answer late packets over the normal connection. Your account is also the same with and without the VPN, and only the network identity differs.
 
 ## Licence

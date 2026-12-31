@@ -342,8 +342,6 @@ export const pause = (community: string, paused: boolean) => invoke("pause", { c
 
 /** How TorBoard connects, and how it could. */
 export interface Ways {
-  /** Whether this operating system can keep TorBoard to a VPN. */
-  supported: boolean;
   /** VPNs that are on, and the chosen one. */
   vpns: string[];
   only: string | null;
