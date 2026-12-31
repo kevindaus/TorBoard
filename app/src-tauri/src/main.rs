@@ -109,6 +109,11 @@ async fn invite(app: App<'_>, community: RecordId) -> Result<String, Problem> {
 }
 
 #[tauri::command]
+async fn invite_myself(app: App<'_>) -> Result<String, Problem> {
+    Ok(app.invite_myself().await?)
+}
+
+#[tauri::command]
 async fn main_topics(app: App<'_>, community: RecordId) -> Result<Vec<MainTopic>, Problem> {
     wait(app, move |e| Ok(e.main_topics(community)?)).await
 }
@@ -457,6 +462,7 @@ fn main() {
             cancel_community,
             join_community,
             invite,
+            invite_myself,
             main_topics,
             posts,
             whole,

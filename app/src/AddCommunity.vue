@@ -44,7 +44,10 @@ const create = () =>
   <form v-else @submit.prevent="join">
     <label for="link">Community link</label>
     <input id="link" autofocus v-model="link" placeholder="torboard:…" spellcheck="false" autocomplete="off" />
-    <p class="muted">Ask a member for one. Their TorBoard needs to be open while you join.</p>
+    <p class="muted">
+      Ask a member for one, or copy all your links from your other computer. TorBoard needs to be open there while you
+      join.
+    </p>
     <p v-if="problem" role="alert">{{ problem.message }}</p>
     <button class="button go" :disabled="!link.trim() || busy">
       {{ busy ? "Looking for members…" : "Join community" }}

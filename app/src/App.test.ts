@@ -112,7 +112,7 @@ test("shows names from other people as plain text", async () => {
   expect(app.text()).toContain("<img src=x>");
 });
 
-const author = { account: "m", nickname: "mara", tag: "1f3a-9c2e-11d0-4b7c", split: false };
+const author = { account: "m", nickname: "mara", tag: "1f3a-9c2e-11d0-4b7c" };
 const time = "2026-12-29T10:00:00Z";
 const card = (id: string, more: Partial<Card> = {}): Card => ({
   ...{ id, author, main_topic: "Kernel", title: `Post ${id}`, excerpt: "Hello", time, latest: time },
@@ -743,6 +743,21 @@ test("shows a community being made, and can stop it", async () => {
   expect(app.get("main").text()).toContain("Making Cebu Coffee…");
   await press("Cancel");
   expect(app.get("main").text()).not.toContain("Making");
+});
+
+test("copies the links to all communities for another computer", async () => {
+  const copied: string[] = [];
+  const clipboard = { writeText: async (text: string) => void copied.push(text) };
+  Object.defineProperty(navigator, "clipboard", { value: clipboard, configurable: true });
+  let links = "";
+  const app = await show({}, () => ({ starts_with_computer: () => false, invite_myself: () => links }));
+  await app.get("[aria-label=Settings]").trigger("click");
+  await press("Copy my community links");
+  expect(app.get("[role=alert]").text()).toContain("not in a community yet");
+  links = "torboard:a\ntorboard:b";
+  await press("Copy my community links");
+  expect(copied).toEqual([links]);
+  expect(app.find("[role=alert]").exists()).toBe(false);
 });
 
 test("moves the data to another folder after asking", async () => {

@@ -19,10 +19,4 @@ const emit = defineEmits<{ go: [place: Place] }>();
   </button>
   <span class="mono muted">{{ author.tag }}</span>
   <Ago class="muted" :time="time" />
-  <span
-    v-if="author.split"
-    class="warning"
-    title="Two different histories were signed with this account’s key. It may have been copied or stolen."
-    >Key used in two places</span
-  >
 </template>

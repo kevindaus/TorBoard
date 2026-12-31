@@ -94,7 +94,7 @@ impl Replica {
 
     /// The newest first.
     pub fn news(&self, following: &Following) -> Vec<News> {
-        let (hidden, split) = (self.hidden(), self.community.split_accounts());
+        let hidden = self.hidden();
         let topics = following.main_topics.get(&self.community.id);
         let mut news = Vec::new();
         for thread in self.community.threads() {
@@ -124,12 +124,7 @@ impl Replica {
                     title,
                     main_topic,
                     replies: replies.len(),
-                    author: Author {
-                        account,
-                        nickname: nickname(&newest.record),
-                        tag: account.tag(),
-                        split: split.contains(&account),
-                    },
+                    author: Author { account, nickname: nickname(&newest.record), tag: account.tag() },
                     excerpt: cut(&newest.text, EXCERPT),
                     time: self.arrival(&newest.record),
                 });

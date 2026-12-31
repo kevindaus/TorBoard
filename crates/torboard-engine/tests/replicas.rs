@@ -231,25 +231,70 @@ fn posts_missed_while_this_peer_was_offline_are_not_late() {
     assert_eq!(a.passed_on(later(30)), 11);
 }
 
+/// The same account on another computer, with what the first one has so far.
+fn twin_of(b: &Member, founder: &Member) -> Member {
+    let mut twin = Member::joins(founder, START);
+    twin.account = Account::from_secret(&b.account.secret());
+    twin.reopen();
+    twin.pull(b, START);
+    twin
+}
+
 #[test]
-fn an_account_that_signs_two_histories_is_slowed_down_for_good() {
+fn one_account_can_post_from_two_computers_that_are_apart() {
+    let mut a = Member::founder();
+    let mut b = Member::joins(&a, START);
+    let shared = b.topic("shared", START);
+    a.pull(&b, START);
+    let mut twin = twin_of(&b, &a);
+    let edit = |text: &str| Body::Edit(Edit { target: shared, text: text.into() });
+    let hour = |n: i64| Time(later(100).0 + n * 3600);
+    // The desktop writes more, so its numbers run ahead.
+    (0..5).for_each(|_| _ = b.topic("desktop", hour(0)));
+    b.replica.write(&b.account, edit("desktop"), hour(1)).unwrap();
+    twin.topic("laptop", hour(1));
+    twin.replica.write(&twin.account, edit("laptop"), hour(2)).unwrap();
+    a.pull(&b, hour(3));
+    a.pull(&twin, hour(3));
+    assert_eq!(a.passed_on(hour(3)), 9, "nothing is held back");
+    twin.pull(&b, hour(3));
+    b.pull(&twin, hour(3));
+    assert_eq!(b.lines(), twin.lines());
+    for member in [&a, &b, &twin] {
+        let threads = member.replica.community.threads();
+        let text = &threads.iter().find(|t| t.topic.record.id == shared).unwrap().topic.text;
+        assert_eq!(text, "laptop", "the later edit counts, though its number is lower");
+    }
+    // Both go on from the same record.
+    let next = twin.topic("together", hour(4));
+    b.pull(&twin, hour(4));
+    let last = b.topic("still together", hour(5));
+    assert_eq!(b.replica.community.get(&last).unwrap().header.previous, Some(next));
+}
+
+#[test]
+fn an_account_that_splits_to_post_cheaply_is_slowed_down() {
     let mut a = Member::founder();
     let mut b = Member::joins(&a, START);
     b.topic("shared", START);
     a.pull(&b, START);
-    // The same account on a second computer that never hears of the first.
-    let mut twin = Member::joins(&a, START);
-    twin.account = Account::from_secret(&b.account.secret());
-    twin.pull(&b, START);
-    twin.reopen();
-    (0..3).for_each(|_| _ = b.topic("one", later(100)));
-    a.pull(&b, later(100));
-    assert_eq!(a.passed_on(later(100)), 4, "an old account in good standing");
-    (0..5).for_each(|_| _ = twin.topic("two", later(100)));
-    a.pull(&twin, later(100));
-    assert_eq!(a.replica.community.len(), 10);
+    let mut twins = [twin_of(&b, &a), twin_of(&b, &a), twin_of(&b, &a)];
+    // Fifteen each cost little, but together they would cost more.
+    for (n, twin) in twins.iter_mut().enumerate() {
+        (0..15).for_each(|_| _ = twin.topic(&format!("many {n}"), later(100)));
+        a.pull(twin, later(100));
+    }
+    assert_eq!(a.replica.community.len(), 47);
     let passed_on = [100, 101, 102].map(|days| a.passed_on(later(days)));
-    assert!(passed_on[0] < 9 && passed_on[2] == 9, "{passed_on:?}");
+    assert!(passed_on[0] < 46 && passed_on[0] < passed_on[1] && passed_on[1] <= passed_on[0] + 3, "{passed_on:?}");
+    // Once those are out, normal posts follow at once again.
+    let mut twin = twin_of(&a, &a);
+    twin.account = Account::from_secret(&b.account.secret());
+    twin.reopen();
+    twin.pull(&a, later(120));
+    twin.topic("later", later(120));
+    a.pull(&twin, later(120));
+    assert_eq!(a.passed_on(later(120)), 47);
 }
 
 #[test]

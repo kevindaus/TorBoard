@@ -4,6 +4,7 @@ import Avatar from "./Avatar.vue";
 import ChangeFolder from "./ChangeFolder.vue";
 import ConnectionChoice from "./ConnectionChoice.vue";
 import {
+  getAllInvites,
   notify,
   rename,
   startsWithComputer,
@@ -54,6 +55,14 @@ const chooseStart = (on: boolean) =>
   run(async () => {
     await startWithComputer(on).finally(askStarts);
   });
+const linksCopied = ref(false);
+const copyLinks = () =>
+  run(async () => {
+    const links = await getAllInvites();
+    if (!links) throw new Error("You are not in a community yet.");
+    await navigator.clipboard.writeText(links);
+    linksCopied.value = true;
+  });
 const copy = () =>
   run(async () => {
     await navigator.clipboard.writeText(me.tag);
@@ -98,6 +107,24 @@ const copy = () =>
           </p>
         </span>
         <button class="button" @click="emit('backup')">Show my 12 words</button>
+      </div>
+    </section>
+    <section>
+      <h2>Another computer</h2>
+      <p>You can use this account on two computers. Posts from either one show up on both.</p>
+      <ol>
+        <li>On the other computer, choose “I already have an account” and type your 12 words.</li>
+        <li>Copy your community links here. On the other computer, select + and paste them all at once.</li>
+        <li>Keep TorBoard open here until it has joined them.</li>
+      </ol>
+      <p class="muted">
+        Never send your 12 words in a message, since they are the key to your account. The links contain your IP
+        address. Blocks, settings and what you follow are not copied.
+      </p>
+      <div class="bar">
+        <button class="button" :disabled="busy" @click="copyLinks">
+          {{ linksCopied ? "Copied" : "Copy my community links" }}
+        </button>
       </div>
     </section>
     <section>

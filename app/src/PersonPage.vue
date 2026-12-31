@@ -75,8 +75,12 @@ const save = () =>
       </div>
       <SaveEvidence v-if="saving" :what="{ kind: 'account', account: data.account }" @close="saving = false" />
       <p v-if="older.length" class="muted">Also posted as {{ older.join(", ") }}</p>
-      <p v-if="data.split" class="warning">
-        Two different histories were signed with this account’s key. It may have been copied or stolen.
+      <p v-if="data.split" class="muted">
+        {{
+          mine
+            ? "You wrote from more than one computer. If you have only one, somebody has copied your key."
+            : "This account wrote from more than one computer. That is fine if its owner has two. If not, somebody has copied the key."
+        }}
       </p>
       <p v-if="data.hidden" class="muted">
         {{ data.hidden }}

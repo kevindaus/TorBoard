@@ -45,7 +45,7 @@ const online = () =>
         <p class="muted">
           {{
             restoring
-              ? "Type the 12 words you wrote down. Use an account on one computer at a time for now."
+              ? "Type the 12 words of your account. You can go on using it on your other computer too."
               : "There is no email, password or sign-up server. Your account is a secret key made on this computer."
           }}
         </p>

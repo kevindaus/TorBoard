@@ -11,7 +11,6 @@ use torboard_engine::{Replica, replica::Hidden};
 pub fn community(replica: &Replica, all: bool) -> String {
     let community = &replica.community;
     let hidden = replica.hidden();
-    let split = community.split_accounts();
     let mut out = format!("{}\n{}\n", community.genesis.name, community.genesis.description);
     let mut skipped = 0;
     for thread in community.threads() {
@@ -27,7 +26,7 @@ pub fn community(replica: &Replica, all: bool) -> String {
                 }
                 continue;
             }
-            out.push_str(&show(message, split.contains(&author)));
+            out.push_str(&show(message));
         }
     }
     if skipped > 0 {
@@ -43,7 +42,7 @@ fn reason(hidden: &Hidden) -> String {
     }
 }
 
-fn show(message: &Message, split: bool) -> String {
+fn show(message: &Message) -> String {
     let record = &message.record;
     let (nickname, title) = match &record.body {
         Body::Topic(t) => (&t.nickname, Some(&t.title)),
@@ -62,9 +61,6 @@ fn show(message: &Message, split: bool) -> String {
     _ = write!(out, "{indent}[{id}] {nickname} · {} at {}", record.author().tag(), record.header.time);
     if message.edited {
         out.push_str(" (edited)");
-    }
-    if split {
-        out.push_str(" (warning: this account's key is in use in two places)");
     }
     out.push('\n');
     let text = if message.retracted { "(taken back by its author)" } else { &message.text };
