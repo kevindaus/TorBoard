@@ -183,6 +183,8 @@ export interface View {
   stay: boolean | null;
   /** The window waits for that choice before it closes. */
   closing: boolean;
+  /** A newer version that this computer has heard of. */
+  update: string | null;
 }
 
 /** A post with something new in it. */

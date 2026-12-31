@@ -5,12 +5,14 @@ use crate::{
     Replica,
     activity::{Event, Log, Syncing, What},
     limit::Limiter,
+    release::{Release, Shelf, Signed},
     replica::{Adopted, Allowance, CardLines, Settings},
     sync::{Asker, answer},
 };
 use anyhow::{Context, Result, bail, ensure};
 use futures::StreamExt;
 use rand::seq::{IndexedRandom, IteratorRandom};
+use semver::Version;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
@@ -18,7 +20,7 @@ use std::{
     io::{Read, Seek, SeekFrom},
     mem,
     net::SocketAddr,
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{Arc, Mutex, MutexGuard, OnceLock},
     time::{Duration, Instant},
 };
 use tokio::{
@@ -62,6 +64,12 @@ const COMPARE_UNITS: u32 = 10;
 const MAX_ASKED: usize = 8;
 /// When to ask them. The usual syncs ask again later.
 const ASK_AFTER: [Duration; 2] = [Duration::from_secs(4), Duration::from_secs(30)];
+/// Members asked at the same moment for a new version of TorBoard, and how long
+/// they have to answer or to send a piece of it.
+const MAX_ASKED_FOR_RELEASE: usize = 16;
+const RELEASE_WITHIN: Duration = Duration::from_secs(10);
+const PIECE_WITHIN: Duration = Duration::from_secs(60);
+const SLOW_PIECE: Duration = Duration::from_secs(5);
 /// Members asked for a community's card at the same moment, how long they have,
 /// and how much longer once one has answered.
 const MAX_CARDS_ASKED: usize = 32;
@@ -86,9 +94,37 @@ struct SyncRequest {
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum FetchRequest {
-    Records { community: RecordId, ids: Vec<RecordId> },
-    Manifests { community: RecordId },
-    Segment { community: RecordId, sha256: RecordId, offset: u64 },
+    Records {
+        community: RecordId,
+        ids: Vec<RecordId>,
+    },
+    Manifests {
+        community: RecordId,
+    },
+    Segment {
+        community: RecordId,
+        sha256: RecordId,
+        offset: u64,
+    },
+    /// The newest version of TorBoard that a member knows, if it is newer than
+    /// `known`.
+    Release {
+        known: Option<Version>,
+    },
+    /// A piece of its installer.
+    Installer {
+        version: Version,
+        platform: String,
+        piece: usize,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+struct ReleaseAnswer {
+    release: Option<Signed>,
+    /// The member's newest version and the installers it has for that.
+    version: Option<Version>,
+    installers: Vec<String>,
 }
 
 /// Waits between looking for more members to connect to, growing from the first
@@ -181,6 +217,7 @@ pub struct Member {
     /// Communities with something new written here.
     written: mpsc::UnboundedSender<RecordId>,
     to_ask: Mutex<Option<mpsc::UnboundedReceiver<RecordId>>>,
+    shelf: OnceLock<Arc<Shelf>>,
 }
 
 fn topic(community: &RecordId) -> String {
@@ -231,11 +268,17 @@ impl Member {
             log: Log::default(),
             written,
             to_ask: Mutex::new(Some(to_ask)),
+            shelf: OnceLock::new(),
         }
     }
 
     pub fn network(&self) -> &Network {
         &self.network
+    }
+
+    /// Takes part in passing on new versions of TorBoard.
+    pub fn pass_on_releases(&self, shelf: Arc<Shelf>) {
+        _ = self.shelf.set(shelf);
     }
 
     pub fn torrents(&self) -> Option<&Torrents> {
@@ -487,6 +530,7 @@ impl Member {
             // Spread out, so that members do not all sync at the same moment.
             let wait = self.timing.sync_every.mul_f64(rand::random_range(0.75..1.25));
             tokio::time::sleep(wait).await;
+            self.ask_for_release(1).await;
             for (id, joined) in self.all_open() {
                 self.sync_with(&id, self.partners(&id, &joined).await).await;
             }
@@ -557,6 +601,7 @@ impl Member {
                         tracing::debug!(%peer, %error, "no first sync");
                     }
                 }
+                self.ask_release(peer).await;
                 // The new one may know more members.
                 self.meet().await;
             }
@@ -643,6 +688,20 @@ impl Member {
                     })
                     .collect();
                 Ok(lines.join("\n").into_bytes())
+            }
+            FetchRequest::Release { known } => {
+                let shelf = self.shelf.get().context("passes on no releases")?;
+                let newest = shelf.newest();
+                let answer = ReleaseAnswer {
+                    version: newest.as_ref().map(|r| r.version.clone()),
+                    installers: shelf.packages(),
+                    release: newest.filter(|r| known.is_none_or(|k| r.version > k)).map(|r| r.signed.clone()),
+                };
+                Ok(serde_json::to_vec(&answer)?)
+            }
+            FetchRequest::Installer { version, platform, piece } => {
+                let shelf = self.shelf.get().context("passes on no releases")?;
+                block_in_place(|| shelf.piece(&version, &platform, piece))
             }
             FetchRequest::Segment { community, sha256, offset } => {
                 let joined = self.open(&community)?;
@@ -758,6 +817,72 @@ impl Member {
         }
         joined.with(|r| r.mark_online(Time::now()))?;
         Ok(added)
+    }
+
+    /// Asks one member for a newer version of TorBoard. Returns the version it
+    /// has installers of, and for which platforms.
+    async fn ask_release(&self, peer: Peer) -> Option<(Version, Vec<String>)> {
+        let shelf = self.shelf.get()?;
+        let asked = async {
+            let request = FetchRequest::Release { known: shelf.newest().map(|r| r.version.clone()) };
+            let asked = self.network.request(peer, Protocol::Fetch, serde_json::to_vec(&request)?);
+            let answer: ReleaseAnswer = serde_json::from_slice(&tokio::time::timeout(RELEASE_WITHIN, asked).await??)?;
+            if let Some(signed) = answer.release {
+                block_in_place(|| shelf.offer(signed))?;
+            }
+            anyhow::Ok(answer.version.map(|version| (version, answer.installers)))
+        };
+        asked.await.inspect_err(|error| tracing::debug!(%peer, %error, "no news of a release")).ok().flatten()
+    }
+
+    /// Asks connected members for a newer version of TorBoard. Returns who has
+    /// installers of which version, and for which platforms.
+    pub async fn ask_for_release(&self, members: usize) -> Vec<(Peer, Version, Vec<String>)> {
+        let peers: HashSet<_> = self.network.connections().await.into_iter().map(|c| c.peer).collect();
+        let chosen = peers.into_iter().choose_multiple(&mut rand::rng(), members.min(MAX_ASKED_FOR_RELEASE));
+        let asked = chosen.into_iter().map(|peer| async move {
+            let (version, installers) = self.ask_release(peer).await?;
+            Some((peer, version, installers))
+        });
+        futures::future::join_all(asked).await.into_iter().flatten().collect()
+    }
+
+    /// Downloads an installer from connected members. A piece that is wrong or
+    /// does not come is asked from the next one.
+    pub async fn fetch_installer(&self, release: &Release, platform: &str) -> Result<Vec<u8>> {
+        let package = release.package(platform)?;
+        let has = |(peer, version, installers): (Peer, Version, Vec<String>)| {
+            (version == release.version && installers.iter().any(|p| p == platform)).then_some(peer)
+        };
+        let mut holders: Vec<_> = self.ask_for_release(usize::MAX).await.into_iter().filter_map(has).collect();
+        let mut bytes = Vec::new();
+        for piece in 0..package.pieces.len() {
+            loop {
+                let peer = *holders.last().context(
+                    "No connected member has the installer right now. Keep TorBoard open and try again later.",
+                )?;
+                let started = Instant::now();
+                let version = release.version.clone();
+                let request = FetchRequest::Installer { version, platform: platform.to_owned(), piece };
+                let asked = self.network.request(peer, Protocol::Fetch, serde_json::to_vec(&request)?);
+                let answer = tokio::time::timeout(PIECE_WITHIN, asked).await.context("too slow").flatten();
+                match answer.and_then(|a| package.check(piece, &a).map(|()| a)) {
+                    Ok(answer) => {
+                        bytes.extend(answer);
+                        // The others may be faster.
+                        if started.elapsed() > SLOW_PIECE {
+                            holders.rotate_right(1);
+                        }
+                        break;
+                    }
+                    Err(error) => {
+                        tracing::warn!(%peer, %error, "could not get the installer from this member");
+                        holders.pop();
+                    }
+                }
+            }
+        }
+        Ok(bytes)
     }
 
     /// Members of a community: those at the given addresses, then those found

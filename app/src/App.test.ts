@@ -21,6 +21,7 @@ const running: View = {
   stay: null,
   closing: false,
   writing: [],
+  update: null,
 };
 const linux: Community = {
   id: "ab".repeat(32),
@@ -654,6 +655,34 @@ test("offers an update and installs it only when told to", async () => {
   await app.get(".settings .go").trigger("click");
   await flushPromises();
   expect(installed).toEqual(["0.2.0"]);
+});
+
+test("offers an update that another member told of", async () => {
+  let asked = 0;
+  let current: View | undefined;
+  const app = await show({}, (view) => {
+    current = view;
+    return {
+      updates: () => ({ version: "0.1.0", possible: true, automatic: true, vpn_only: true }),
+      look_for_update: () => (asked++, current!.update && { version: current!.update, notes: "" }),
+    };
+  });
+  expect(asked).toBe(1);
+  expect(app.find("aside footer .go").exists()).toBe(false);
+  current!.update = "0.2.0";
+  await vi.waitFor(() => expect(app.find("aside footer .go").exists()).toBe(true), 5000);
+  expect(asked).toBe(2);
+  await app.get("aside footer .go").trigger("click");
+  await flushPromises();
+  expect(app.get(".settings").text()).toContain("asks only other members");
+  expect(
+    app
+      .findAll(".settings h2")
+      .map((h) => h.text())
+      .filter((h) => h === "Updates"),
+  ).toHaveLength(1);
+  expect(app.get(".settings h2").text()).toBe("Updates");
+  expect(app.get(".settings .go").text()).toBe("Install and restart");
 });
 
 const words = "one two three four five six seven eight nine ten eleven twelve".split(" ");

@@ -55,6 +55,7 @@ const view = ref<View>({
   notifications: true,
   stay: null,
   closing: false,
+  update: null,
 });
 const communities = computed(() => view.value.communities);
 const dialog = ref<"add" | "backup" | "invite" | "tour" | "main topic" | "search">();
@@ -163,6 +164,11 @@ watch(
     look();
     looking = setInterval(look, LOOK_FOR_UPDATES_MS);
   },
+);
+// Other members can tell of it at any time.
+watch(
+  () => view.value.update,
+  (version) => version && look(),
 );
 
 async function refresh() {

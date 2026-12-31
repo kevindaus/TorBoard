@@ -154,7 +154,7 @@ Pull requests build the app on Windows, macOS and Linux and check that it opens.
 
 ## Releases
 
-Installed apps look for a newer [release](https://github.com/kevindaus/TorBoard/releases) when they start and every 6 hours, and install it when their owner says so. They refuse anything not signed with the project's key. Whoever has that key decides what runs on everyone's computer, so it stays off GitHub.
+Installed apps look for a newer [release](https://github.com/kevindaus/TorBoard/releases) when they start and every 6 hours, and install it when their owner says so. They also ask the members they are connected to, so updates go on if GitHub is gone. Each computer keeps the newest installer that it downloaded and passes it on. They refuse anything not signed with the project's key. Whoever has that key decides what runs on everyone's computer, so it stays off GitHub.
 
 Once, before the first release:
 
@@ -167,9 +167,13 @@ For each release:
 1. Set the new version in `Cargo.toml` and commit it.
 2. `git tag v0.2.0 && git push origin v0.2.0`. GitHub builds the installers and puts them in a draft release.
 3. Try the installers and edit the release's notes, which the app shows.
-4. In `app`, run `npm run release -- v0.2.0 ~/torboard.key`. It needs [`gh`](https://cli.github.com). It signs the installers on your computer and publishes the release.
+4. In `app`, run `npm run release -- v0.2.0 ~/torboard.key`. It needs [`gh`](https://cli.github.com). It signs the installers and the release's text on your computer, which asks for the password 5 times, and publishes the release.
 
-The app never contacts GitHub while it is limited to a VPN, because that request could leave by the normal connection.
+### Releases without GitHub
+
+If GitHub is gone, build the installers elsewhere, put them in one folder under their usual names, and add a `notes.txt` if you like. In `app`, run `npm run release -- v0.2.0 ~/torboard.key <that folder>`. It makes a folder called `updates`. Quit TorBoard on a computer that other members can reach, put `updates` into its data folder, and open it again. Connected members hear of the new version within minutes and can install it from there. Each one that does passes it on.
+
+The app never contacts GitHub while it is limited to a VPN, because that request could leave by the normal connection. Then it asks only other members.
 
 ## Test between two homes
 
@@ -222,6 +226,7 @@ Unless noted, the scripts in `tests` need Linux and a finished `cargo build`.
 - Requests to the shared index that helps members find each other have no limit of their own.
 - Posts written during a long time offline look the same as posts with a false date. Other members store them all, but pass on only 10 a day.
 - Someone who runs one account on two computers can post twice as much before the cost rises. More copies than that are slowed down like a new account.
+- Without GitHub, an installer can only come from a connected member with the same kind of computer who has downloaded it. Everybody else still hears of the new version.
 - History files are packed only when you run `segment seal`, and are not merged into larger ones.
 - With `--only-device` on Windows, BitTorrent stays off, and history comes from members directly. On a Mac, a VPN may get another name (such as `utun5`) after it reconnects, and then has to be chosen again.
 - With `--only-device`, a VPN's own kill switch is still needed: once TorBoard has closed, the operating system may answer late packets over the normal connection. Your account is also the same with and without the VPN, and only the network identity differs.

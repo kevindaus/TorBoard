@@ -47,10 +47,6 @@ const install = (version: string) =>
     <p v-if="!updates.possible" class="muted">
       This copy can’t update itself yet. New versions appear on github.com/kevindaus/TorBoard/releases.
     </p>
-    <p v-else-if="updates.vpn_only" class="muted">
-      TorBoard doesn’t look for updates while it connects only through your VPN, because GitHub could see your normal
-      address. New versions appear on github.com/kevindaus/TorBoard/releases.
-    </p>
     <template v-else>
       <div v-if="release" class="choice">
         <strong>Version {{ release.version }} is available</strong>
@@ -73,7 +69,15 @@ const install = (version: string) =>
         />
         Look for updates by itself
       </label>
-      <p class="muted">GitHub can see your IP address when TorBoard looks. Nothing is installed until you say so.</p>
+      <p class="muted">
+        Nothing is installed until you say so.
+        {{
+          updates.vpn_only
+            ? "TorBoard asks only other members, because GitHub could see your normal address."
+            : "TorBoard asks GitHub, which can see your IP address, and other members."
+        }}
+        It passes the newest version on to members who ask.
+      </p>
     </template>
   </template>
   <p v-if="problem" role="alert">{{ problem.message }}</p>

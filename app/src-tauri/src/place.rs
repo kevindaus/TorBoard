@@ -24,6 +24,7 @@ const OURS: &[&str] = &[
     "peers.json",
     "writing.json",
     "communities",
+    "updates",
 ];
 /// Marks a chosen folder. When it is missing, so is the drive it was on.
 const MARK: &str = "About this folder.txt";
