@@ -7,6 +7,7 @@ use crate::{
     keys::{self, Store},
     map::Map,
     place::{self, Choice},
+    updates,
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -31,6 +32,7 @@ use torboard_engine::{
     member::{Copy, Summary, Timing},
     news::{Following, News},
     reading::{List, MainTopic, Person, Posts, Query, Whole},
+    release::{Release, Shelf},
     replica::Settings,
     search::{Found, Words},
     session::my_id,
@@ -189,6 +191,8 @@ pub struct View {
     pub stay: Option<bool>,
     /// The window waits for that choice before it closes.
     pub closing: bool,
+    /// A newer version that this computer has heard of.
+    pub update: Option<String>,
 }
 
 /// What closing the window does.
@@ -240,6 +244,8 @@ pub struct Engine {
     /// Held by whoever is solving a puzzle, so that records follow each other.
     pen: tokio::sync::Mutex<()>,
     seen: OnceLock<()>,
+    /// New versions of TorBoard to install and pass on.
+    shelf: OnceLock<Arc<Shelf>>,
 }
 
 /// Two apps in one folder would share a network identity and confuse everyone
@@ -319,6 +325,7 @@ impl Engine {
             news: Mutex::default(),
             pen: Default::default(),
             seen: OnceLock::new(),
+            shelf: OnceLock::new(),
         }
     }
 
@@ -357,6 +364,7 @@ impl Engine {
         }
         *lock(&self.saved) = saved;
         *lock(&self.following) = self.load_following();
+        _ = self.shelf.set(Arc::new(Shelf::open(self.folder.join("updates"), updates::keys())));
         _ = self.opened.set(Opened { home: home.clone(), _lock: lock_file });
         let place = self.place.clone();
         tokio::task::spawn_blocking(move || {
@@ -393,6 +401,9 @@ impl Engine {
             let sync_every = Timing::default().sync_every;
             let role = Role::Resident { port, public: vec![], sync_every, torrent_port: 0 };
             let Session { member, incoming } = Session::start(&home, Some(me), &connect, role).await?;
+            if let Some(shelf) = self.shelf.get() {
+                member.pass_on_releases(shelf.clone());
+            }
             *lock(&self.member) = Some(member.clone());
             if !std::mem::replace(&mut resumed, true) {
                 self.resume_writing();
@@ -500,7 +511,7 @@ impl Engine {
         Ok(&self.opened.get().context("TorBoard is still starting.")?.home)
     }
 
-    fn member(&self) -> Result<Arc<Member>> {
+    pub fn member(&self) -> Result<Arc<Member>> {
         lock(&self.member).clone().context("TorBoard is still starting.")
     }
 
@@ -564,6 +575,7 @@ impl Engine {
             notifications: !lock(&self.following).quiet,
             stay: saved.stay,
             closing: self.closing.load(Ordering::Relaxed),
+            update: self.update().filter(|_| !saved.no_update_checks).map(|r| r.version.to_string()),
         }
     }
 
@@ -664,6 +676,16 @@ impl Engine {
         self.change(|saved| saved.stay = Some(on))
     }
 
+    pub fn shelf(&self) -> Result<&Arc<Shelf>> {
+        self.shelf.get().context("TorBoard is still starting.")
+    }
+
+    /// The newest version this computer has heard of, if it is newer than
+    /// this one.
+    pub fn update(&self) -> Option<Arc<Release>> {
+        self.shelf.get()?.newest().filter(|r| r.version > updates::version())
+    }
+
     pub fn looks_for_updates(&self) -> bool {
         !lock(&self.saved).no_update_checks
     }
@@ -676,10 +698,7 @@ impl Engine {
     pub fn may_ask_github(&self) -> Result<()> {
         let saved = lock(&self.saved);
         ensure!(saved.online, "TorBoard is still offline.");
-        ensure!(
-            saved.only_device.is_none(),
-            "TorBoard can't look for updates while it connects only through your VPN."
-        );
+        ensure!(saved.only_device.is_none(), "TorBoard does not ask GitHub while it connects only through your VPN.");
         Ok(())
     }
 

@@ -1,18 +1,22 @@
-//! Updates from the project's GitHub releases. Whoever can sign one decides
-//! what runs on everyone's computer, so the key never goes to GitHub.
+//! Updates from the project's GitHub releases, or from members who have them.
+//! Whoever can sign one decides what runs on everyone's computer, so the key
+//! never goes to GitHub.
 //! See "Releases" in the README.
 
 use crate::engine::{Engine, Problem};
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine as _, prelude::BASE64_STANDARD};
+use semver::Version;
 use serde::Serialize;
 use std::{ops::Range, sync::Arc, time::Duration};
 use tauri::{AppHandle, State};
-use tauri_plugin_updater::{Error, Update, UpdaterExt};
+use tauri_plugin_updater::{Error, Update, Updater, UpdaterExt};
+use torboard_engine::release::{Package, Release, Signed};
 
 /// Public keys, one per line: the usual one and a spare. An update needs a
 /// signature from either.
 const KEYS: &str = include_str!("../update-keys.txt");
+const NO_KEYS: &str = "This copy of TorBoard can't update itself.";
 const ANSWER_WITHIN: Duration = Duration::from_secs(30);
 
 #[derive(Serialize)]
@@ -27,13 +31,18 @@ pub struct Updates {
 }
 
 #[derive(Serialize)]
-pub struct Release {
+pub struct Offer {
     version: String,
     notes: String,
 }
 
-fn keys() -> Vec<&'static str> {
-    KEYS.lines().map(str::trim).filter(|key| !key.is_empty()).collect()
+pub fn keys() -> Vec<String> {
+    KEYS.lines().map(str::trim).filter(|key| !key.is_empty()).map(str::to_owned).collect()
+}
+
+/// The version of this copy.
+pub fn version() -> Version {
+    env!("CARGO_PKG_VERSION").parse().expect("a version")
 }
 
 /// Both a key and a signature name the key pair they belong to, in the same
@@ -45,32 +54,67 @@ fn key_pair(text: &str) -> Option<Vec<u8>> {
     Some(line.get(ID)?.to_vec())
 }
 
-fn key_for<'a>(signature: &str, keys: &[&'a str]) -> Result<&'a str> {
+fn key_for<'a>(signature: &str, keys: &'a [String]) -> Result<&'a str> {
     let signer = key_pair(signature).context("The update's signature is damaged.")?;
     keys.iter()
         .find(|key| key_pair(key).as_ref() == Some(&signer))
-        .copied()
+        .map(String::as_str)
         .context("The update is not signed with TorBoard's key, so it was not installed.")
 }
 
-async fn ask(app: &AppHandle, key: &str) -> Result<Option<Update>> {
-    // The download itself may take longer.
-    let updater = app.updater_builder().pubkey(key).build()?;
-    match tokio::time::timeout(ANSWER_WITHIN, updater.check()).await {
+/// Asks GitHub for a newer version and keeps what the project's key signed.
+async fn ask_github(app: &AppHandle, engine: &Engine) -> Result<()> {
+    engine.may_ask_github()?;
+    let updater = updater(app, keys().first().context(NO_KEYS)?)?;
+    let update = match tokio::time::timeout(ANSWER_WITHIN, updater.check()).await {
         // Also when nothing has been released yet.
-        Ok(Err(Error::ReleaseNotFound)) => Ok(None),
-        Ok(found) => found.context("Could not ask GitHub for updates"),
+        Ok(Ok(None) | Err(Error::ReleaseNotFound)) => return Ok(()),
+        Ok(Ok(Some(update))) => update,
+        Ok(Err(error)) => return Err(error).context("Could not ask GitHub for updates"),
         Err(_) => bail!("GitHub did not answer."),
-    }
+    };
+    let signed: Signed = update
+        .raw_json
+        .get("signed")
+        .and_then(|signed| serde_json::from_value(signed.clone()).ok())
+        .context("The new version on GitHub is not signed, so it was ignored.")?;
+    engine.shelf()?.offer(signed).context("The new version on GitHub was ignored")?;
+    Ok(())
 }
 
-async fn find(app: &AppHandle, engine: &Engine) -> Result<Option<Update>> {
-    engine.may_ask_github()?;
+/// Asks GitHub, unless it would see an address it should not, and members.
+async fn find(app: &AppHandle, engine: &Engine) -> Result<Option<Arc<Release>>> {
+    ensure!(!keys().is_empty(), NO_KEYS);
+    let ask_members = async {
+        match engine.member() {
+            Ok(member) => member.ask_for_release(usize::MAX).await,
+            // A newer version may be what gets it going again.
+            Err(_) => Vec::new(),
+        }
+    };
+    let (github, members) = tokio::join!(ask_github(app, engine), ask_members);
+    let found = engine.update();
+    if found.is_none() && members.is_empty() {
+        github.context("No connected member could tell, and neither could GitHub")?;
+    }
+    Ok(found)
+}
+
+fn updater(app: &AppHandle, key: &str) -> Result<Updater> {
+    // The download itself may take longer.
+    Ok(app.updater_builder().pubkey(key).build()?)
+}
+
+/// What the updater needs to install a release on this system.
+fn prepare(app: &AppHandle, release: &Release) -> Result<Update> {
     let keys = keys();
-    let first = keys.first().context("This copy of TorBoard can't update itself.")?;
-    let Some(update) = ask(app, first).await? else { return Ok(None) };
-    let key = key_for(&update.signature, &keys)?;
-    if key == *first { Ok(Some(update)) } else { ask(app, key).await }
+    let restore = |key: &str| -> Result<Update> {
+        let text = serde_json::from_str(&release.signed.text)?;
+        let update = updater(app, key)?.restore_update(text).context("There is no installer for this computer")?;
+        update.context("There is no newer version.")
+    };
+    let update = restore(keys.first().context(NO_KEYS)?)?;
+    restore(key_for(&update.signature, &keys)?)
 }
 
 #[tauri::command]
@@ -93,12 +137,12 @@ pub async fn look_for_update(
     app: AppHandle,
     engine: State<'_, Arc<Engine>>,
     asked: bool,
-) -> Result<Option<Release>, Problem> {
-    if !asked && (keys().is_empty() || !engine.looks_for_updates() || engine.may_ask_github().is_err()) {
+) -> Result<Option<Offer>, Problem> {
+    if !asked && (keys().is_empty() || !engine.looks_for_updates()) {
         return Ok(None);
     }
     let found = find(&app, &engine).await?;
-    Ok(found.map(|u| Release { version: u.version, notes: u.body.unwrap_or_default() }))
+    Ok(found.map(|r| Offer { version: r.version.to_string(), notes: r.notes.clone() }))
 }
 
 /// Downloads the update, checks its signature, installs it and restarts.
@@ -111,15 +155,43 @@ pub async fn install_update(app: AppHandle, engine: State<'_, Arc<Engine>>, vers
 
 async fn install(app: &AppHandle, engine: &Engine, version: &str) -> Result<()> {
     engine.ready_to_restart()?;
-    let update = find(app, engine).await?.context("There is no newer version.")?;
-    ensure!(update.version == version, "Version {} came out meanwhile. Look again to see it.", update.version);
-    let file = tokio::select! {
-        file = update.download(|_, _| {}, || {}) => file.context("The update was not installed")?,
-        () = engine.must_not_ask_github() => bail!("Stopped, because TorBoard now connects only through your VPN."),
-    };
+    let release = engine.update().context("There is no newer version.")?;
+    ensure!(
+        release.version.to_string() == version,
+        "Version {} came out meanwhile. Look again to see it.",
+        release.version
+    );
+    let update = prepare(app, &release)?;
+    let same = |(_, package): &(&String, &Package)| package.signature == update.signature;
+    let (platform, _) = release.packages.iter().find(same).context("There is no installer for this computer.")?;
+    let file = download(engine, &release, platform, &update).await?;
+    // Checked once more, and passed on after the restart.
+    let shelf = engine.shelf()?.clone();
+    if let Err(error) = tokio::task::block_in_place(|| shelf.keep(&release, platform, &file)) {
+        tracing::warn!(%error, "could not keep the installer for others");
+    }
     engine.ready_to_restart()?;
     tracing::info!("installing version {version}");
     update.install(file).context("The update could not be installed")
+}
+
+/// Gets the installer from this computer, from GitHub or from other members.
+async fn download(engine: &Engine, release: &Release, platform: &str, update: &Update) -> Result<Vec<u8>> {
+    if let Some(file) = engine.shelf()?.stored(release, platform) {
+        return Ok(file);
+    }
+    let from_github = async {
+        engine.may_ask_github()?;
+        tokio::select! {
+            file = update.download(|_, _| {}, || {}) => Ok(file?),
+            () = engine.must_not_ask_github() => bail!("TorBoard now connects only through your VPN."),
+        }
+    };
+    match from_github.await {
+        Ok(file) => return Ok(file),
+        Err(error) => tracing::info!(%error, "not from GitHub, so asking other members for the installer"),
+    }
+    engine.member()?.fetch_installer(release, platform).await
 }
 
 #[cfg(test)]
@@ -133,15 +205,16 @@ mod tests {
 
     #[test]
     fn an_update_may_be_signed_with_the_spare_key() {
-        assert_eq!(key_for(BY_SPARE, &[USUAL, SPARE]).unwrap(), SPARE);
-        assert!(key_for(BY_SPARE, &[USUAL]).is_err());
-        assert!(key_for("nonsense", &[USUAL, SPARE]).is_err());
+        let both = [USUAL, SPARE].map(str::to_owned);
+        assert_eq!(key_for(BY_SPARE, &both).unwrap(), SPARE);
+        assert!(key_for(BY_SPARE, &both[..1]).is_err());
+        assert!(key_for("nonsense", &both).is_err());
     }
 
     #[test]
     fn the_keys_in_this_app_can_be_read() {
         for key in keys() {
-            assert!(key_pair(key).is_some(), "{key}");
+            assert!(key_pair(&key).is_some(), "{key}");
         }
     }
 }

@@ -17,6 +17,7 @@ futures = "0.3.34"
 getrandom = "0.4.4"
 hex.workspace = true
 keyring = "4.2.0"
+semver = "1"
 serde.workspace = true
 serde_json.workspace = true
 tauri = { version = "2.13.1", features = ["tray-icon"] }

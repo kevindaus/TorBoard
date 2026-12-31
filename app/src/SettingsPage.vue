@@ -25,6 +25,8 @@ const { me } = defineProps<{
   stay: boolean;
 }>();
 const release = defineModel<Release | null>("release", { required: true });
+// Whoever comes to install an update should not have to search for it.
+const updateFirst = release.value !== null;
 const emit = defineEmits<{ changed: []; backup: []; tour: []; blocks: [] }>();
 const { busy, problem, run } = useTask();
 const nickname = ref(me.nickname);
@@ -74,6 +76,10 @@ const copy = () =>
   <div class="column settings">
     <h1>Settings</h1>
     <p v-if="problem" role="alert">{{ problem.message }}</p>
+    <section v-if="updateFirst">
+      <h2>Updates</h2>
+      <UpdateChoice v-model="release" />
+    </section>
     <section>
       <h2>Account</h2>
       <form @submit.prevent="save">
@@ -185,7 +191,7 @@ const copy = () =>
       <ChangeFolder v-if="canMove" :usual="usual" />
       <p v-else class="muted">TORBOARD_HOME sets this folder, so it cannot be changed here.</p>
     </section>
-    <section>
+    <section v-if="!updateFirst">
       <h2>Updates</h2>
       <UpdateChoice v-model="release" />
     </section>
