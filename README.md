@@ -175,6 +175,18 @@ If GitHub is gone, build the installers elsewhere, put them in one folder under 
 
 The app never contacts GitHub while it is limited to a VPN, because that request could leave by the normal connection. Then it asks only other members.
 
+## Always-on computers
+
+Many home routers refuse connections from outside, so two homes often need a third computer that both can reach. It introduces them, and passes their traffic on if they cannot connect directly. A few small servers that are always on can do that for everyone. They have no say in any community, need no account, and hold no posts unless they join a community. They do see the IP addresses of those who connect, like every member.
+
+You need a server with its own public IP address and a Linux with systemd, such as Ubuntu 24.04. The smallest one that a company rents out is enough to start with.
+
+1. Copy `always-on/setup.sh` to it. Until there is a release, also build the program with `cargo build --release -p torboard-cli` on a similar Linux and copy `target/release/torboard`.
+2. Run `sudo sh setup.sh torboard`, or only `sudo sh setup.sh` once there is a release. At the end it prints the server's address.
+3. Add that address as a line in `crates/torboard-engine/always-on.txt`. The next version of the app then connects to it when it starts.
+
+Each server takes up to 1,024 connections. It also keeps the newest installers that members have, so that updates can be found at any hour. Its key is in `/var/lib/private/torboard`. Back that up, because a new key means a new address.
+
 ## Test between two homes
 
 This is the one Phase 2 check that a single computer cannot do. It needs two homes on different internet connections, and a third peer that both can reach, such as a small rented server. The third peer only introduces them.
@@ -215,6 +227,7 @@ Unless noted, the scripts in `tests` need Linux and a finished `cargo build`.
 | `torboard-torrent` | History files over BitTorrent, with librqbit |
 | `torboard-engine` | Joins the five above into a working member |
 | `torboard-cli` | The `torboard` command |
+| `always-on` | Sets up a server that introduces members to each other |
 | `app/src-tauri` | The app's window and its link to the engine |
 | `app/src` | What the window shows, in Vue |
 
@@ -226,7 +239,7 @@ Unless noted, the scripts in `tests` need Linux and a finished `cargo build`.
 - Requests to the shared index that helps members find each other have no limit of their own.
 - Posts written during a long time offline look the same as posts with a false date. Other members store them all, but pass on only 10 a day.
 - Someone who runs one account on two computers can post twice as much before the cost rises. More copies than that are slowed down like a new account.
-- Without GitHub, an installer can only come from a connected member with the same kind of computer who has downloaded it. Everybody else still hears of the new version.
+- Without GitHub, an installer can only come from a connected member with the same kind of computer who has downloaded it, or from an always-on computer. Everybody else still hears of the new version.
 - History files are packed only when you run `segment seal`, and are not merged into larger ones.
 - With `--only-device` on Windows, BitTorrent stays off, and history comes from members directly. On a Mac, a VPN may get another name (such as `utun5`) after it reconnects, and then has to be chosen again.
 - With `--only-device`, a VPN's own kill switch is still needed: once TorBoard has closed, the operating system may answer late packets over the normal connection. Your account is also the same with and without the VPN, and only the network identity differs.

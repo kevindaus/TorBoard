@@ -71,8 +71,10 @@ async fn unfinished_connections_keep_nobody_out() {
     address(&friend, "tcp").await;
     let began = std::time::Instant::now();
     _ = friend.dial(at).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(knows(&member, friend.me()).await, "kept out");
-    assert!(began.elapsed() < Duration::from_secs(3));
+    // The member may notice a moment later than the friend.
+    while !knows(&member, friend.me()).await {
+        assert!(began.elapsed() < Duration::from_secs(3), "kept out");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     drop(silent);
 }

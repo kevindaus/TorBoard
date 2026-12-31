@@ -71,10 +71,21 @@ jobs:
               ;;
             Windows) tests/app.sh target/release/torboard-app.exe ;;
           esac
+      - name: Set up an always-on computer
+        if: runner.os == 'Linux'
+        run: |
+          cargo build --release -p torboard-cli
+          cp target/release/torboard target/release/bundle/torboard-linux-x86_64
+          sudo sh always-on/setup.sh target/release/torboard 203.0.113.5
+          sudo sh always-on/setup.sh target/release/torboard 203.0.113.5
+          sleep 5
+          systemctl is-active torboard
+          test "$(systemctl show -p NRestarts --value torboard)" = 0
       - uses: actions/upload-artifact@v7
         with:
           name: TorBoard-${{ matrix.name }}
           path: |
+            target/release/bundle/torboard-linux-x86_64
             target/release/bundle/deb/*.deb
             target/release/bundle/appimage/*.AppImage
             target/release/bundle/dmg/*.dmg
