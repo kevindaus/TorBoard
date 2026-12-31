@@ -125,7 +125,7 @@ impl Replica {
         for thread in self.community.threads() {
             let post = thread.topic.record.id;
             let (title, _) = title(&thread.topic.record);
-            let plain_title = folded(title);
+            let plain_title = folded(&title);
             for message in std::iter::once(&thread.topic).chain(&thread.replies) {
                 let record = &message.record;
                 let reply = record.id != post;
@@ -139,9 +139,9 @@ impl Replica {
                         community,
                         post,
                         message: record.id,
-                        title: title.into(),
+                        title: title.clone(),
                         reply,
-                        nickname: nickname(record).into(),
+                        nickname: nickname(record),
                         time: record.header.time,
                         excerpt: words.excerpt(&message.text),
                         in_title,
@@ -155,7 +155,7 @@ impl Replica {
             // Any name it ever used counts, and so does its tag.
             if !name.is_empty() && !hidden.contains_key(&account) && !people.contains_key(&account) {
                 let tag = account.tag();
-                if words.all_in(&format!("{} {tag}", folded(name))) {
+                if words.all_in(&format!("{} {tag}", folded(&name))) {
                     people.insert(account, Someone { account, tag, nickname: self.latest_name(&account) });
                 }
             }

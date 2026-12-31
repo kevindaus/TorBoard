@@ -1,7 +1,9 @@
 use crate::{
     Command, Connection, Incoming, Options, Protocol, Sender, Verdict,
     codec::{self, Bytes},
+    door::Door,
     home_of,
+    listings::{LISTED_FOR, Listings, MAX_LISTINGS, MAX_PER_KEY, most_crowded},
 };
 use anyhow::{Result, anyhow};
 use futures::{StreamExt, stream::FuturesUnordered};
@@ -10,11 +12,12 @@ use libp2p::{
     connection_limits::{self, ConnectionLimits},
     dcutr, gossipsub, identify,
     identity::Keypair,
-    kad, mdns,
+    kad::{self, store::RecordStore},
+    mdns,
     multiaddr::Protocol as Part,
     noise, relay,
     request_response::{self, OutboundRequestId, ProtocolSupport, ResponseChannel},
-    swarm::{self, NetworkBehaviour, SwarmEvent, behaviour::toggle::Toggle, dial_opts::DialOpts},
+    swarm::{self, ConnectionId, NetworkBehaviour, SwarmEvent, behaviour::toggle::Toggle, dial_opts::DialOpts},
     tcp, yamux,
 };
 use std::{
@@ -22,7 +25,7 @@ use std::{
     future::Future,
     net::IpAddr,
     pin::Pin,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::sync::{mpsc, oneshot};
 
@@ -30,11 +33,18 @@ const NAME: &str = "/torboard/1";
 const KAD: StreamProtocol = StreamProtocol::new("/torboard/kad/1");
 /// Relays to stay reachable through, for a peer behind a home router.
 const MAX_RELAYS: usize = 2;
-/// Connections one home may open to this peer, out of 256 for everyone.
+/// Connections others may have open to this peer.
+const MAX_INCOMING: usize = 256;
+/// From here on, a new one takes the place of another. The difference leaves
+/// room for several that arrive before one has closed.
+const CROWDED: usize = 192;
+/// Connections one home may have open to this peer, or be opening.
 const MAX_FROM_ONE_HOME: usize = 16;
 /// Members of each community to stay connected to. With fewer, posts would
 /// stop when the one that introduced everybody goes offline.
 const MEMBERS_WANTED: usize = 6;
+/// Communities another peer may say it follows. What it says is kept in memory.
+const MAX_FOLLOWED: usize = 1000;
 /// How long a relayed connection stays after a direct one replaced it, so that
 /// what is under way on it can finish.
 const RELAYED_STAYS: Duration = Duration::from_secs(10);
@@ -50,10 +60,11 @@ mod behaviour {
 
     #[derive(NetworkBehaviour)]
     pub struct Behaviour {
+        pub door: Door,
         pub limits: connection_limits::Behaviour,
         pub identify: identify::Behaviour,
         pub kad: kad::Behaviour<kad::store::MemoryStore>,
-        pub gossip: gossipsub::Behaviour,
+        pub gossip: Gossip,
         pub card: request_response::Behaviour<Bytes>,
         pub sync: request_response::Behaviour<Bytes>,
         pub fetch: request_response::Behaviour<Bytes>,
@@ -63,6 +74,11 @@ mod behaviour {
         pub mdns: Toggle<mdns::tokio::Behaviour>,
     }
 }
+
+type Gossip = gossipsub::Behaviour<
+    gossipsub::IdentityTransform,
+    gossipsub::MaxCountSubscriptionFilter<gossipsub::AllowAllSubscriptionFilter>,
+>;
 
 /// Work that finished outside the network loop.
 enum Done {
@@ -79,13 +95,17 @@ pub struct Driver {
     /// Keep this computer's own addresses to itself.
     hides_addresses: bool,
     requests: HashMap<OutboundRequestKey, oneshot::Sender<Result<Vec<u8>>>>,
-    dials: HashMap<libp2p::swarm::ConnectionId, oneshot::Sender<Result<()>>>,
+    dials: HashMap<ConnectionId, oneshot::Sender<Result<()>>>,
     lookups: HashMap<kad::QueryId, (HashSet<PeerId>, oneshot::Sender<Vec<PeerId>>)>,
     /// Searches for more members to connect to, and how many are still wanted.
     meetings: HashMap<kad::QueryId, usize>,
-    connections: HashMap<libp2p::swarm::ConnectionId, Connection>,
+    connections: HashMap<ConnectionId, Connection>,
+    /// The connections that others opened.
+    visitors: HashSet<ConnectionId>,
     relays: HashSet<PeerId>,
     advertised: HashSet<Vec<u8>>,
+    /// Held for others.
+    listings: Listings<kad::RecordKey, PeerId>,
     /// The listings others hold are missing or out of date.
     listings_stale: bool,
     outside: FuturesUnordered<Pin<Box<dyn Future<Output = Done> + Send>>>,
@@ -102,7 +122,7 @@ fn is_relayed(address: &Multiaddr) -> bool {
     address.iter().any(|part| part == Part::P2pCircuit)
 }
 
-fn ip_of(address: &Multiaddr) -> Option<IpAddr> {
+pub(crate) fn ip_of(address: &Multiaddr) -> Option<IpAddr> {
     address.iter().find_map(|part| match part {
         Part::Ip4(ip) => Some(ip.into()),
         Part::Ip6(ip) => Some(ip.into()),
@@ -139,7 +159,17 @@ fn behaviour(
 
     let mut kad_config = kad::Config::new(KAD);
     kad_config.set_query_timeout(Duration::from_secs(20));
-    let mut kad = kad::Behaviour::with_config(me, kad::store::MemoryStore::new(me), kad_config);
+    kad_config.set_provider_record_ttl(Some(LISTED_FOR));
+    // Listings are checked first. Other records are not used, so none are held.
+    kad_config.set_record_filtering(kad::StoreInserts::FilterBoth);
+    // Some room for this peer's own listings, which are not counted.
+    let store = kad::store::MemoryStoreConfig {
+        max_records: 0,
+        max_provided_keys: MAX_LISTINGS + 1000,
+        max_providers_per_key: MAX_PER_KEY + 1,
+        ..Default::default()
+    };
+    let mut kad = kad::Behaviour::with_config(me, kad::store::MemoryStore::with_config(me, store), kad_config);
     // Only peers that others can reach should hold the shared index.
     kad.set_mode(Some(if public { kad::Mode::Server } else { kad::Mode::Client }));
 
@@ -151,7 +181,13 @@ fn behaviour(
         .message_id_fn(|m| gossipsub::MessageId::from(torboard_core::id::sha256(&m.data).0.to_vec()))
         .max_transmit_size(64 * 1024)
         .build()?;
-    let mut gossip = gossipsub::Behaviour::new(gossipsub::MessageAuthenticity::Anonymous, gossip_config)?;
+    let filter = gossipsub::MaxCountSubscriptionFilter {
+        filter: gossipsub::AllowAllSubscriptionFilter {},
+        max_subscribed_topics: MAX_FOLLOWED,
+        max_subscriptions_per_request: MAX_FOLLOWED,
+    };
+    let mut gossip =
+        Gossip::new_with_subscription_filter(gossipsub::MessageAuthenticity::Anonymous, gossip_config, filter)?;
     gossip.with_peer_score(Default::default(), Default::default())?;
 
     let relay_config = relay::Config {
@@ -163,10 +199,11 @@ fn behaviour(
         ..Default::default()
     };
     let limits = ConnectionLimits::default()
-        .with_max_pending_incoming(Some(64))
-        .with_max_established_incoming(Some(256))
+        .with_max_pending_incoming(Some(MAX_INCOMING as u32))
+        .with_max_established_incoming(Some(MAX_INCOMING as u32))
         .with_max_established_per_peer(Some(4));
     Ok(Behaviour {
+        door: Door::new(MAX_FROM_ONE_HOME),
         limits: connection_limits::Behaviour::new(limits),
         identify: identify::Behaviour::new(
             identify::Config::new(NAME.into(), key.public())
@@ -235,8 +272,10 @@ impl Driver {
             lookups: HashMap::new(),
             meetings: HashMap::new(),
             connections: HashMap::new(),
+            visitors: HashSet::new(),
             relays: HashSet::new(),
             advertised: HashSet::new(),
+            listings: Listings::new(),
             listings_stale: false,
             outside: FuturesUnordered::new(),
         })
@@ -337,7 +376,9 @@ impl Driver {
             Command::Meet { topic, key } => {
                 let topic = gossipsub::IdentTopic::new(topic).hash();
                 let gossip = &self.swarm.behaviour().gossip;
-                let connected = gossip.all_peers().filter(|(_, topics)| topics.contains(&&topic)).count();
+                let members = gossip.all_peers().filter(|(_, topics)| topics.contains(&&topic));
+                // Several from one home may be one person who shows only what they like.
+                let connected = members.map(|(peer, _)| self.sender(*peer).source()).collect::<HashSet<_>>().len();
                 if connected < MEMBERS_WANTED {
                     let id = self.swarm.behaviour_mut().kad.get_providers(key.into());
                     self.meetings.insert(id, MEMBERS_WANTED - connected);
@@ -408,6 +449,10 @@ impl Driver {
                 }
                 let first = !self.connections.values().any(|c| c.peer == peer_id);
                 self.connections.insert(connection_id, Connection { peer: peer_id, ip, address, relayed });
+                if endpoint.is_listener() {
+                    self.make_room();
+                    self.visitors.insert(connection_id);
+                }
                 if let Some(reply) = self.dials.remove(&connection_id) {
                     _ = reply.send(Ok(()));
                 }
@@ -417,6 +462,7 @@ impl Driver {
             }
             SwarmEvent::ConnectionClosed { connection_id, peer_id, num_established, .. } => {
                 self.connections.remove(&connection_id);
+                self.visitors.remove(&connection_id);
                 if num_established == 0 {
                     self.relays.remove(&peer_id);
                 }
@@ -434,6 +480,22 @@ impl Driver {
             }
             SwarmEvent::Behaviour(event) => self.behaviour_event(event),
             _ => {}
+        }
+    }
+
+    /// Somebody with many computers could otherwise take every place and keep
+    /// all others out. Closes the newest connection from wherever most come
+    /// from, so members who have been here for long keep theirs.
+    fn make_room(&mut self) {
+        if self.visitors.len() < CROWDED {
+            return;
+        }
+        let places: Vec<_> = self.visitors.iter().map(|id| (*id, self.connections[id].ip)).collect();
+        if let Some(id) = most_crowded(&places) {
+            tracing::info!(peer = %self.connections[&id].peer, "closed a connection to make room");
+            // Forgotten at once, so the next newcomer does not pick it again.
+            self.visitors.remove(&id);
+            self.swarm.close_connection(id);
         }
     }
 
@@ -492,6 +554,19 @@ impl Driver {
                     && let Some((found, reply)) = self.lookups.remove(&id)
                 {
                     _ = reply.send(found.into_iter().collect());
+                }
+            }
+            BehaviourEvent::Kad(kad::Event::InboundRequest {
+                request: kad::InboundRequest::AddProvider { record: Some(listing) },
+            }) => {
+                let ip = self.sender(listing.provider).ip;
+                let (hold, dropped) = self.listings.admit(&listing.key, listing.provider, ip, Instant::now());
+                let store = self.swarm.behaviour_mut().kad.store_mut();
+                for (key, peer) in dropped {
+                    store.remove_provider(&key, &peer);
+                }
+                if hold && let Err(error) = store.add_provider(listing) {
+                    tracing::debug!(%error, "could not hold a listing");
                 }
             }
             BehaviourEvent::Kad(kad::Event::RoutingUpdated { is_new_peer: true, .. }) => self.listings_stale = true,

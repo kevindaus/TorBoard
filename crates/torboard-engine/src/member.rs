@@ -30,6 +30,7 @@ use torboard_core::{
     discover::{Card, Fetched, Graph, Limits, discover},
     id::hash,
     manifest::{Manifest, SegmentInfo},
+    plain,
 };
 use torboard_net::{Address, Incoming, Network, Peer, Protocol, Sender, Source, Verdict};
 use torboard_store::Home;
@@ -42,6 +43,11 @@ const CHUNK: usize = 1024 * 1024;
 const MAX_MISSING: usize = 200_000;
 /// Far more than two honest members need, however much they differ.
 const MAX_ROUNDS: usize = 100;
+/// One comparison with one member takes at most this many times the patience.
+/// The next one goes on from there.
+const LONGEST_SYNC: u32 = 10;
+/// Fetching costs the sender more to answer than a small question.
+const FETCH_UNITS: u32 = 4;
 /// The largest history file, with some room.
 const MAX_SEGMENT: u64 = 600 * 1024 * 1024;
 /// Peers that filter nothing, which a peer that follows block lists stays
@@ -56,6 +62,11 @@ const COMPARE_UNITS: u32 = 10;
 const MAX_ASKED: usize = 8;
 /// When to ask them. The usual syncs ask again later.
 const ASK_AFTER: [Duration; 2] = [Duration::from_secs(4), Duration::from_secs(30)];
+/// Members asked for a community's card at the same moment, how long they have,
+/// and how much longer once one has answered.
+const MAX_CARDS_ASKED: usize = 32;
+const CARDS_WITHIN: Duration = Duration::from_secs(12);
+const MORE_CARDS_WITHIN: Duration = Duration::from_secs(2);
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 #[derive(Serialize, Deserialize)]
@@ -98,11 +109,17 @@ pub struct Timing {
     /// How often to look for changes made by other programs, such as a post
     /// written on the command line.
     pub watch_every: Duration,
+    /// How long another member may take without sending anything new.
+    pub patience: Duration,
 }
 
 impl Default for Timing {
     fn default() -> Self {
-        Self { sync_every: Duration::from_secs(10 * 60), watch_every: Duration::from_secs(1) }
+        Self {
+            sync_every: Duration::from_secs(10 * 60),
+            watch_every: Duration::from_secs(1),
+            patience: Duration::from_secs(60),
+        }
     }
 }
 
@@ -230,7 +247,7 @@ impl Member {
         let summary = |(id, joined): (RecordId, Arc<Joined>)| {
             joined.with(|r| Summary {
                 id,
-                name: r.community.genesis.name.clone(),
+                name: plain(&r.community.genesis.name),
                 description: r.community.genesis.description.clone(),
                 topics: r.community.count(Kind::Topic),
                 replies: r.community.count(Kind::Post),
@@ -438,12 +455,7 @@ impl Member {
                 }
                 let peers: HashSet<_> = self.network.connections().await.into_iter().map(|c| c.peer).collect();
                 let chosen = peers.into_iter().choose_multiple(&mut rand::rng(), FOLLOW_UP_WITH);
-                for peer in chosen {
-                    // Fails when the peer is not a member of this community.
-                    if let Err(error) = self.sync(&id, peer).await {
-                        tracing::debug!(%peer, %error, "nothing to compare");
-                    }
-                }
+                self.sync_with(&id, chosen).await;
             }
         }
     }
@@ -476,11 +488,7 @@ impl Member {
             let wait = self.timing.sync_every.mul_f64(rand::random_range(0.75..1.25));
             tokio::time::sleep(wait).await;
             for (id, joined) in self.all_open() {
-                for peer in self.partners(&id, &joined).await {
-                    if let Err(error) = self.sync(&id, peer).await {
-                        tracing::debug!(%peer, %error, "sync failed");
-                    }
-                }
+                self.sync_with(&id, self.partners(&id, &joined).await).await;
             }
         }
     }
@@ -492,22 +500,21 @@ impl Member {
         while let Some(id) = to_ask.recv().await {
             for wait in ASK_AFTER {
                 tokio::time::sleep(wait).await;
-                let connections = self.network.connections().await;
-                for connection in connections.into_iter().take(MAX_ASKED) {
-                    // Fails when the peer is not a member of this community.
-                    if let Err(error) = self.sync(&id, connection.peer).await {
-                        tracing::debug!(peer = %connection.peer, %error, "no receipt");
-                    }
-                }
+                let connected: HashSet<_> = self.network.connections().await.into_iter().map(|c| c.peer).collect();
+                self.sync_with(&id, connected.into_iter().take(MAX_ASKED)).await;
             }
         }
     }
 
-    /// One random member, plus the unfiltered links if this peer filters.
+    /// Two random members, one of them already connected, plus the unfiltered
+    /// links if this peer filters.
     async fn partners(&self, id: &RecordId, joined: &Joined) -> HashSet<Peer> {
         let mut members: HashSet<_> = self.network.find(members_key(id)).await.into_iter().collect();
-        members.extend(self.network.connections().await.into_iter().map(|c| c.peer));
-        let mut partners: HashSet<_> = members.into_iter().choose(&mut rand::rng()).into_iter().collect();
+        let connected: HashSet<_> = self.network.connections().await.into_iter().map(|c| c.peer).collect();
+        // Anybody can be listed as a member, so do not count on the first alone.
+        let mut partners: HashSet<_> = connected.iter().copied().choose(&mut rand::rng()).into_iter().collect();
+        members.extend(connected);
+        partners.extend(members.into_iter().choose(&mut rand::rng()));
         if joined.with(|r| r.is_unfiltered()) {
             return partners;
         }
@@ -560,7 +567,12 @@ impl Member {
                 _ = verdict.send(self.message(&name, &bytes));
             }
             Incoming::Request { from, protocol, bytes, reply } => {
-                self.admit(from, if protocol == Protocol::Sync { COMPARE_UNITS } else { 1 }).await?;
+                let units = match protocol {
+                    Protocol::Card => 1,
+                    Protocol::Sync => COMPARE_UNITS,
+                    Protocol::Fetch => FETCH_UNITS,
+                };
+                self.admit(from, units).await?;
                 let _turn = self.answers.acquire().await?;
                 let answer = match protocol {
                     Protocol::Card => self.answer_card(&bytes),
@@ -649,11 +661,25 @@ impl Member {
         }
     }
 
+    /// Asks several members at once, so that a slow one does not hold up the
+    /// rest.
+    async fn sync_with(&self, community: &RecordId, peers: impl IntoIterator<Item = Peer>) {
+        let all = peers.into_iter().map(|peer| async move {
+            // Fails when the peer is not a member of this community.
+            if let Err(error) = self.sync(community, peer).await {
+                tracing::debug!(%peer, %error, "nothing to compare");
+            }
+        });
+        futures::future::join_all(all).await;
+    }
+
     /// Fetches everything this peer lacks from one member. Block lists come
     /// first, so that unwanted posts are never fetched.
     pub async fn sync(&self, community: &RecordId, peer: Peer) -> Result<usize> {
         let joined = self.open(community)?;
-        let result = self.fetch_missing(community, peer, &joined).await;
+        let whole =
+            tokio::time::timeout(self.timing.patience * LONGEST_SYNC, self.fetch_missing(community, peer, &joined));
+        let result = whole.await.unwrap_or_else(|_| bail!("{peer} takes too long"));
         let now = Time::now();
         {
             let mut syncing = lock(&joined.syncing);
@@ -672,6 +698,13 @@ impl Member {
     async fn fetch_missing(&self, community: &RecordId, peer: Peer, joined: &Joined) -> Result<usize> {
         let mut added = 0;
         for only_lists in [true, false] {
+            // Moves on with every new record. Without it, a member could claim
+            // to have countless records and answer slowly with nothing.
+            let mut deadline = tokio::time::Instant::now() + self.timing.patience;
+            let ask = async |protocol, bytes, deadline| {
+                let answer = tokio::time::timeout_at(deadline, self.network.request(peer, protocol, bytes)).await;
+                answer.with_context(|| format!("{peer} keeps this computer waiting"))?
+            };
             let (started, own) = joined.with(|r| {
                 let now = Time::now();
                 (Asker::start(&r.offered(only_lists, now)), r.own_offered(now))
@@ -684,7 +717,7 @@ impl Member {
                 rounds += 1;
                 ensure!(rounds <= MAX_ROUNDS, "{peer} never finishes comparing");
                 let request = SyncRequest { community: *community, only_lists, message: hex::encode(message) };
-                let answer = self.network.request(peer, Protocol::Sync, serde_json::to_vec(&request)?).await?;
+                let answer = ask(Protocol::Sync, serde_json::to_vec(&request)?, deadline).await?;
                 question = block_in_place(|| asker.next(&answer))?;
                 if asker.missing.len() > MAX_MISSING {
                     compared = false;
@@ -701,7 +734,7 @@ impl Member {
                 lock(&joined.syncing).progress = Some((wanted - missing.len(), wanted));
                 let ids: Vec<_> = missing.iter().take(MAX_IDS).copied().collect();
                 let request = FetchRequest::Records { community: *community, ids: ids.clone() };
-                let bytes = self.network.request(peer, Protocol::Fetch, serde_json::to_vec(&request)?).await?;
+                let bytes = ask(Protocol::Fetch, serde_json::to_vec(&request)?, deadline).await?;
                 let lines: Vec<_> = String::from_utf8(bytes)?.lines().map(str::to_owned).collect();
                 if lines.is_empty() {
                     missing.drain(..ids.len());
@@ -709,6 +742,9 @@ impl Member {
                 }
                 let received = joined.with(|r| r.receive(&lines, Time::now()))?;
                 added += received.added.len();
+                if !received.added.is_empty() {
+                    deadline = tokio::time::Instant::now() + self.timing.patience;
+                }
                 if let Some(error) = received.bad.first() {
                     bail!("{peer} sent a bad record: {error}");
                 }
@@ -751,27 +787,46 @@ impl Member {
         Ok(serde_json::from_slice(&self.network.request(peer, Protocol::Card, request).await?)?)
     }
 
+    /// The cards of up to three members, because one could leave things out,
+    /// and whether anybody sent a wrong one. Asks many at once: whoever is
+    /// listed as a member may be nothing of the kind, and never answer.
+    async fn cards(&self, community: &RecordId, members: Vec<Peer>) -> (Vec<(Peer, CardLines)>, bool) {
+        let (mut cards, mut wrong) = (Vec::new(), false);
+        let asked = members.into_iter().map(|peer| async move { (peer, self.ask_card(community, peer).await) });
+        let mut answers = futures::stream::iter(asked).buffer_unordered(MAX_CARDS_ASKED);
+        let mut deadline = tokio::time::Instant::now() + CARDS_WITHIN;
+        while cards.len() < 3
+            && let Ok(Some((peer, card))) = tokio::time::timeout_at(deadline, answers.next()).await
+        {
+            let Ok(card) = card else { continue };
+            if let Err(error) = block_in_place(|| card.check(community)) {
+                tracing::warn!(%peer, %error, "sent a wrong founding record");
+                wrong = true;
+                continue;
+            }
+            if cards.is_empty() {
+                deadline = deadline.min(tokio::time::Instant::now() + MORE_CARDS_WITHIN);
+            }
+            cards.push((peer, card));
+        }
+        (cards, wrong)
+    }
+
     /// Joins a community, trying the given addresses first, and fetches its
     /// recent records.
     pub async fn join(&self, community: &RecordId, hints: &[Address]) -> Result<usize> {
         let members = self.members(community, hints).await;
         ensure!(!members.is_empty(), "found nobody to ask");
-        for peer in &members {
-            let Ok(card) = self.ask_card(community, *peer).await else { continue };
-            if card.check(community).is_err() {
-                tracing::warn!(%peer, "sent a wrong founding record");
-                continue;
-            }
-            block_in_place(|| Replica::join(&self.home, &card.genesis, self.me, Time::now()))?;
-            self.load().await?;
-            let mut added = 0;
-            // One member could be hiding something, so ask up to three.
-            for peer in members.iter().take(3) {
-                added += self.sync(community, *peer).await.unwrap_or(0);
-            }
-            return Ok(added);
+        let (cards, _) = self.cards(community, members).await;
+        let (_, card) = cards.first().context("nobody who answered is a member of this community")?;
+        block_in_place(|| Replica::join(&self.home, &card.genesis, self.me, Time::now()))?;
+        self.load().await?;
+        let mut added = 0;
+        // One member could be hiding something, so ask all of them.
+        for (peer, _) in &cards {
+            added += self.sync(community, *peer).await.unwrap_or(0);
         }
-        bail!("nobody who answered is a member of this community")
+        Ok(added)
     }
 
     /// Follows references from community to community. Joins none of them.
@@ -802,23 +857,12 @@ impl Member {
 
     async fn card(&self, id: &RecordId, hints: &[Address]) -> Fetched {
         let own = self.joined(id).map(|j| j.with(|r| r.card(Time::now())));
-        let mut cards: Vec<_> = own.into_iter().collect();
-        let mut wrong = false;
+        // Looking for members can itself take long.
         let asked = tokio::time::timeout(Duration::from_secs(20), async {
-            for peer in self.members(id, hints).await {
-                // Up to three, because one member could leave references out.
-                if cards.len() >= 3 {
-                    break;
-                }
-                if let Ok(card) = self.ask_card(id, peer).await {
-                    match card.check(id) {
-                        Ok(_) => cards.push(card),
-                        Err(_) => wrong = true,
-                    }
-                }
-            }
+            self.cards(id, self.members(id, hints).await).await
         });
-        _ = asked.await;
+        let (others, wrong) = asked.await.unwrap_or_default();
+        let cards: Vec<_> = own.into_iter().chain(others.into_iter().map(|(_, card)| card)).collect();
         let mut merged: Option<Card> = None;
         for (genesis, references) in cards.iter().filter_map(|c| block_in_place(|| c.check(id)).ok()) {
             let card = merged.get_or_insert(Card { genesis, references: Vec::new() });

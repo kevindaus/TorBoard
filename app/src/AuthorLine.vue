@@ -15,7 +15,7 @@ const emit = defineEmits<{ go: [place: Place] }>();
     :style="{ color: colorOf(author.tag) }"
     @click="emit('go', { person: { account: author.account, nickname: author.nickname } })"
   >
-    {{ author.nickname }}
+    {{ author.nickname || "No name" }}
   </button>
   <span class="mono muted">{{ author.tag }}</span>
   <Ago class="muted" :time="time" />

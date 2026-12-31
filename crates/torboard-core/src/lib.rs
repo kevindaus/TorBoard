@@ -8,6 +8,7 @@ pub mod community;
 pub mod discover;
 pub mod id;
 pub mod manifest;
+pub mod plain;
 pub mod record;
 pub mod time;
 pub mod work;
@@ -15,6 +16,7 @@ pub mod work;
 pub use account::Account;
 pub use community::{Community, Outcome};
 pub use id::{AccountId, RecordId};
+pub use plain::{plain, plain_name};
 pub use record::{Body, Kind, Record};
 pub use time::Time;
 

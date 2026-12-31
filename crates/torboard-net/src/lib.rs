@@ -2,7 +2,9 @@
 //! about libp2p, so another library could replace it here.
 
 mod codec;
+mod door;
 mod driver;
+mod listings;
 
 use anyhow::{Context, Result};
 use libp2p::{Multiaddr, PeerId, identity::Keypair, multiaddr::Protocol as Part};
