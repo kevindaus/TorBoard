@@ -14,7 +14,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
     fs::{self, File, TryLockError},
     io,
-    net::{IpAddr, Ipv4Addr, UdpSocket},
+    net::{IpAddr, Ipv4Addr, TcpListener, UdpSocket},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard, OnceLock,
@@ -271,14 +271,19 @@ fn check_nickname(nickname: &str) -> Result<String> {
     Ok(nickname.to_owned())
 }
 
-/// A port nobody is using. Prefers the one from last time.
-fn free_port(last: Option<u16>) -> Result<u16> {
-    let bind = |port| UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port)).and_then(|s| s.local_addr());
-    let found = match last.map(bind) {
-        Some(Ok(address)) => address,
-        _ => bind(0)?,
+/// A port nobody is using, for both UDP and TCP. Prefers the one from last
+/// time. Windows can keep a port for itself in one of them only.
+fn free_port(last: Option<u16>) -> io::Result<u16> {
+    let bind = |port| {
+        let udp = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port))?;
+        let port = udp.local_addr()?.port();
+        TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).map(|_| port)
     };
-    Ok(found.port())
+    let mut found = bind(last.unwrap_or(0));
+    for _ in 0..50 {
+        found = found.or_else(|_| bind(0));
+    }
+    found
 }
 
 /// Whether an address is worth putting in an invitation.
@@ -1289,6 +1294,15 @@ mod tests {
         engine.go_online().unwrap();
         until(&engine, |v| v.state == State::Running).await;
         engine
+    }
+
+    #[test]
+    fn a_port_taken_for_tcp_only_is_not_used() {
+        let taken = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+        let port = taken.local_addr().unwrap().port();
+        assert_ne!(free_port(Some(port)).unwrap(), port);
+        drop(taken);
+        assert_eq!(free_port(Some(port)).unwrap(), port);
     }
 
     #[tokio::test(flavor = "multi_thread")]
