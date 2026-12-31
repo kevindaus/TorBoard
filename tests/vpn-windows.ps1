@@ -44,20 +44,23 @@ function Watch-Drop([int]$seconds, [string]$program, [string[]]$words) {
     pktmon start --capture --comp nics --pkt-size 0 --file-name "$work\seen.etl" | Out-Null
     $run = Start-Process $program $words -PassThru -NoNewWindow -RedirectStandardOutput "$work\run.log" -RedirectStandardError "$work\run.err"
     Start-Sleep ($seconds / 3)
-    $script:through = (Get-NetAdapterStatistics -Name $vpn).SentUnicastPackets
     Drop
     Start-Sleep ($seconds * 2 / 3)
     # Stop watching first: see vpn.sh about what happens after closing.
     pktmon stop | Out-Null
     if (-not $run.HasExited) { $run.Kill(); $run.WaitForExit() }
     pktmon etl2txt "$work\seen.etl" --out "$work\seen.txt" | Out-Null
-    # The VPN's own packets have no hardware address in front.
-    $mac = $normal.MacAddress
-    $script:leaks = @(Select-String -Path "$work\seen.txt" -Pattern ([regex]::Escape($mac)) | Where-Object { $_.Line -match [regex]::Escape($to) -or ($_.Line -match "ethertype") })
+    # Packets inside the VPN have no hardware address in front. WireGuard's own
+    # count is no help, because it leaves out those that wait for an answer.
+    $seen = @(Select-String -Path "$work\seen.txt" -SimpleMatch "> $to")
+    $script:leaks = @($seen | Where-Object { $_.Line -match "ethertype|$([regex]::Escape($normal.MacAddress))" })
+    $script:through = $seen.Count - $leaks.Count
+    Write-Host "For example:"
+    $seen | Select-Object -First 1 -Last 1 | ForEach-Object { Write-Host "  $($_.Line.Trim())" }
 }
 
 function Judge([string]$name) {
-    if ($through -gt 0 -and $leaks.Count -eq 0) { Write-Host "PASS  ${name}: $through packets over the VPN, none beside it" }
+    if ($through -gt 10 -and $leaks.Count -eq 0) { Write-Host "PASS  ${name}: $through packets over the VPN, none beside it" }
     else {
         Write-Host "FAIL  ${name}: $through packets over the VPN, $($leaks.Count) beside it"
         $leaks | Select-Object -First 5 | ForEach-Object { Write-Host $_.Line }
