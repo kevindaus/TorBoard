@@ -14,7 +14,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
     fs::{self, File, TryLockError},
     io,
-    net::{IpAddr, Ipv4Addr, UdpSocket},
+    net::{IpAddr, Ipv4Addr, TcpListener, UdpSocket},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard, OnceLock,
@@ -271,14 +271,19 @@ fn check_nickname(nickname: &str) -> Result<String> {
     Ok(nickname.to_owned())
 }
 
-/// A port nobody is using. Prefers the one from last time.
-fn free_port(last: Option<u16>) -> Result<u16> {
-    let bind = |port| UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port)).and_then(|s| s.local_addr());
-    let found = match last.map(bind) {
-        Some(Ok(address)) => address,
-        _ => bind(0)?,
+/// A port nobody is using, for both UDP and TCP. Prefers the one from last
+/// time. Windows can keep a port for itself in one of them only.
+fn free_port(last: Option<u16>) -> io::Result<u16> {
+    let bind = |port| {
+        let udp = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port))?;
+        let port = udp.local_addr()?.port();
+        TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).map(|_| port)
     };
-    Ok(found.port())
+    let mut found = bind(last.unwrap_or(0));
+    for _ in 0..50 {
+        found = found.or_else(|_| bind(0));
+    }
+    found
 }
 
 /// Whether an address is worth putting in an invitation.
@@ -784,9 +789,29 @@ impl Engine {
         }
     }
 
-    pub async fn join(&self, link: &str) -> Result<RecordId> {
-        let link: CommunityLink =
-            link.trim().parse().ok().context("That is not a community link. It starts with “torboard:”.")?;
+    /// Takes one link, or several at once from the owner's other computer.
+    /// Returns the first community.
+    pub async fn join(&self, links: &str) -> Result<RecordId> {
+        // By their start, because pasting into a single line drops the breaks.
+        let (before, rest) = links.split_once("torboard:").unwrap_or((links, ""));
+        let texts = std::iter::once(before).chain(rest.split("torboard:")).map(str::trim).filter(|t| !t.is_empty());
+        let links: Vec<CommunityLink> = texts
+            .map(|t| t.parse().ok().context("That is not a community link. It starts with “torboard:”."))
+            .collect::<Result<_>>()?;
+        let first = links.first().context("Paste a community link first.")?.community;
+        let results = futures::future::join_all(links.iter().map(|link| self.join_one(link))).await;
+        let joined = results.iter().filter(|r| r.is_ok()).count();
+        match results.into_iter().find_map(Result::err) {
+            Some(_) if joined > 0 => bail!(
+                "Joined {joined} of {} communities. Nobody answered for the rest. Keep TorBoard open on your other computer, then use the same links again.",
+                links.len()
+            ),
+            Some(error) => Err(error),
+            None => Ok(first),
+        }
+    }
+
+    async fn join_one(&self, link: &CommunityLink) -> Result<RecordId> {
         let member = self.member()?;
         if member.communities().iter().any(|c| c.id == link.community) {
             return Ok(link.community);
@@ -814,10 +839,21 @@ impl Engine {
     /// A link that brings others to a community, with this computer's
     /// addresses in it.
     pub async fn invite(&self, community: RecordId) -> Result<String> {
+        self.invites(&[community]).await
+    }
+
+    /// Links to every community, for the owner's other computer.
+    pub async fn invite_myself(&self) -> Result<String> {
+        let all: Vec<_> = self.member()?.communities().iter().map(|c| c.id).collect();
+        self.invites(&all).await
+    }
+
+    async fn invites(&self, communities: &[RecordId]) -> Result<String> {
         let mut peers: Vec<_> = self.member()?.network().addresses().await.into_iter().filter(invites).collect();
         peers.sort_by_key(ToString::to_string);
         peers.truncate(INVITE_ADDRESSES);
-        Ok(CommunityLink { community, peers }.to_string())
+        let link = |id: &RecordId| CommunityLink { community: *id, peers: peers.clone() }.to_string();
+        Ok(communities.iter().map(link).collect::<Vec<_>>().join("\n"))
     }
 
     pub fn main_topics(&self, community: RecordId) -> Result<Vec<MainTopic>> {
@@ -1260,6 +1296,15 @@ mod tests {
         engine
     }
 
+    #[test]
+    fn a_port_taken_for_tcp_only_is_not_used() {
+        let taken = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+        let port = taken.local_addr().unwrap().port();
+        assert_ne!(free_port(Some(port)).unwrap(), port);
+        drop(taken);
+        assert_eq!(free_port(Some(port)).unwrap(), port);
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn closing_the_window_asks_once() {
         let folder = tempfile::tempdir().unwrap();
@@ -1363,6 +1408,49 @@ mod tests {
         assert!(kevin.invite(id).await.unwrap().starts_with(&format!("torboard:{id}")));
         kevin.stop().await;
         mara.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn one_account_is_used_on_two_computers() {
+        let (first, second) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let desktop = online(first.path(), "kevin").await;
+        let mut ids = Vec::new();
+        for name in ["Linux", "Coffee", "Trains"] {
+            desktop.found_with(name, "", 0).await.unwrap();
+            let view = until(&desktop, |v| v.founding.is_none() && v.communities.len() > ids.len()).await;
+            ids.extend(view.communities.iter().map(|c| c.id).filter(|id| !ids.contains(id)).collect::<Vec<_>>());
+        }
+        let laptop = start(second.path(), Memory::default());
+        until(&laptop, |v| v.state == State::SigningUp).await;
+        laptop.restore_account("kevin", &desktop.words().unwrap(), false).unwrap();
+        laptop.go_online().unwrap();
+        until(&laptop, |v| v.state == State::Running).await;
+        assert_eq!(desktop.invite_myself().await.unwrap().matches("torboard:").count(), 3);
+
+        // As pasted into a single line, with addresses that work in this test.
+        let peers = desktop.member().unwrap().network().addresses().await;
+        let peers: Vec<_> = peers.into_iter().filter(|a| a.to_string().starts_with("/ip4/127.")).collect();
+        let link = |id: &RecordId| CommunityLink { community: *id, peers: peers.clone() }.to_string();
+        assert!(laptop.join(&format!("{} oops", link(&ids[0]))).await.is_err());
+        assert_eq!(laptop.join(&ids.iter().map(link).collect::<String>()).await.unwrap(), ids[0]);
+        assert_eq!(laptop.view().await.communities.len(), 3);
+
+        // Both write before either has heard from the other.
+        let post = |title: &str| Draft::Post { main_topic: None, title: title.into(), text: "Hi".into() };
+        desktop.write(ids[0], post("From my desktop")).unwrap();
+        laptop.write(ids[0], post("From my laptop")).unwrap();
+        for computer in [&desktop, &laptop] {
+            until(computer, |v| v.writing.is_empty() && v.communities.iter().any(|c| c.topics == 2)).await;
+        }
+        let me = desktop.account().unwrap().id();
+        let query = Query { limit: 10, ..Default::default() };
+        for computer in [&desktop, &laptop] {
+            let cards = computer.posts(ids[0], &query).unwrap().cards;
+            assert!(cards.len() == 2 && cards.iter().all(|c| c.author.account == me));
+            assert!(computer.view().await.news.is_empty(), "nobody is told about their own posts");
+        }
+        desktop.stop().await;
+        laptop.stop().await;
     }
 
     #[tokio::test(flavor = "multi_thread")]

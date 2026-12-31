@@ -38,8 +38,6 @@ export interface Author {
   account: string;
   nickname: string;
   tag: string;
-  /** Two different histories are signed with this account's key. */
-  split: boolean;
 }
 
 export interface Card {
@@ -99,6 +97,7 @@ export interface Person {
   /** Every nickname it used and when it last did, the latest first. */
   names: [name: string, last: string][];
   about: [text: string, time: string] | null;
+  /** It wrote from more than one computer. */
   split: boolean;
   hidden: string | null;
   /** The reader blocked it, whatever block lists say. */
@@ -283,6 +282,8 @@ export const createCommunity = (name: string, description: string) => invoke("cr
 export const cancelCommunity = () => invoke("cancel_community");
 export const joinCommunity = (link: string) => invoke<string>("join_community", { link });
 export const getInvite = (community: string) => invoke<string>("invite", { community });
+/** Links to all communities, for the owner's other computer. */
+export const getAllInvites = () => invoke<string>("invite_myself");
 export const getMainTopics = (community: string) => invoke<MainTopic[]>("main_topics", { community });
 export const getPosts = (community: string, query: Query) => invoke<Posts>("posts", { community, query });
 export const getWhole = (community: string, post: string) => invoke<Whole>("whole", { community, post });

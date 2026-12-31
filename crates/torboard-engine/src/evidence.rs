@@ -174,7 +174,11 @@ pub fn collect(what: &What, parts: Vec<Part>, now: Time) -> Option<Evidence> {
     }
     out.push_str("\n\nFULL ACCOUNT KEYS\n\n");
     for (account, split) in accounts {
-        let warning = if split { "  Two different histories were signed with this key. It may be copied." } else { "" };
+        let warning = if split {
+            "  Wrote from more than one computer. Its owner may have two, or the key was copied."
+        } else {
+            ""
+        };
         _ = writeln!(out, "{}  {account}{warning}", account.tag());
     }
     let records = all().flat_map(|r| [r.line.as_str(), "\n"]).collect();

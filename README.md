@@ -72,7 +72,17 @@ A new account can normally post 10 times a day in a community during its first w
 - **Follow a block list:** go to **Settings**, then **Blocked accounts and lists**.
 - **Follow a post or main topic:** open it and select **Follow**. News then appears on Home.
 
-### 7. Keep a record
+### 7. Use a second computer
+
+You can use one account on two computers. Posts from either one show up on both, and the latest edit counts wherever you made it.
+
+1. Install TorBoard on the second computer, choose **I already have an account** and type your 12 words.
+2. On the first computer, open **Settings** and select **Copy my community links** under **Another computer**.
+3. On the second one, press **+** and paste them all at once. Keep TorBoard open on the first until this is done.
+
+Blocks, settings and what you follow are not copied. Never send your 12 words in a message, because anyone who has them can post as you.
+
+### 8. Keep a record
 
 - **Read offline.** Everything in your communities is already on your computer. **Settings** shows the folder.
 - **Choose where it is kept.** Under **Storage** in **Settings**, select **Change folder**, for example to use another drive. TorBoard moves everything and starts again. You can also choose before you create your account. Avoid folders that iCloud, Dropbox, OneDrive or Google Drive copy to the internet.
@@ -85,7 +95,6 @@ A new account can normally post 10 times a day in a community during its first w
 
 - You can edit a post or take it back, but others can still open the first version. Do not post anything you may need to erase.
 - Posts travel only while members are online. If everyone else's computer is off, yours wait.
-- Use an account on one computer at a time.
 
 | Shortcut (⌘ instead of Ctrl on a Mac) | |
 |---|---|
@@ -212,6 +221,7 @@ Unless noted, the scripts in `tests` need Linux and a finished `cargo build`.
 - The limits go by IP address. Someone with many addresses gets many shares, though at most 8 answers are worked out at once.
 - Requests to the shared index that helps members find each other have no limit of their own.
 - Posts written during a long time offline look the same as posts with a false date. Other members store them all, but pass on only 10 a day.
+- Someone who runs one account on two computers can post twice as much before the cost rises. More copies than that are slowed down like a new account.
 - History files are packed only when you run `segment seal`, and are not merged into larger ones.
 - With `--only-device` on Windows, BitTorrent stays off, and history comes from members directly. On a Mac, a VPN may get another name (such as `utun5`) after it reconnects, and then has to be chosen again.
 - With `--only-device`, a VPN's own kill switch is still needed: once TorBoard has closed, the operating system may answer late packets over the normal connection. Your account is also the same with and without the VPN, and only the network identity differs.

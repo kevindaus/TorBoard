@@ -47,8 +47,6 @@ pub struct Author {
     pub nickname: String,
     /// Which account it is, whatever its nickname.
     pub tag: String,
-    /// Two different histories are signed with this account's key.
-    pub split: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -255,12 +253,11 @@ fn reason(hidden: &Hidden) -> String {
 struct Reader<'a> {
     replica: &'a Replica,
     hidden: HashMap<AccountId, Hidden>,
-    split: HashSet<AccountId>,
 }
 
 impl<'a> Reader<'a> {
     fn new(replica: &'a Replica) -> Self {
-        Self { replica, hidden: replica.hidden(), split: replica.community.split_accounts() }
+        Self { replica, hidden: replica.hidden() }
     }
 
     fn hides(&self, message: &Message) -> bool {
@@ -269,7 +266,7 @@ impl<'a> Reader<'a> {
 
     fn author(&self, record: &Record) -> Author {
         let author = record.author();
-        Author { account: author, nickname: nickname(record), tag: author.tag(), split: self.split.contains(&author) }
+        Author { account: author, nickname: nickname(record), tag: author.tag() }
     }
 
     fn card(&self, thread: &Thread) -> Card {
@@ -408,7 +405,7 @@ impl Replica {
             if !name.is_empty() {
                 person = person.and(Person { names: vec![(name, time)], ..Person::unknown(*account) });
             }
-            // By number, so the last one counts, whatever time it claims.
+            // The last one counts.
             if let Body::Profile(p) = &record.body {
                 person.about = Some((p.text.clone(), time));
             }

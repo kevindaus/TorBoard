@@ -254,28 +254,48 @@ impl Community {
         self.chains.keys()
     }
 
-    /// An account's records by number.
+    /// An account's records, oldest first and never one before the record it
+    /// follows. With one computer that is by number. Two computers that were
+    /// apart use the same numbers, so there the time decides.
     pub fn by_author(&self, author: &AccountId) -> impl DoubleEndedIterator<Item = &Arc<Record>> {
-        self.chains.get(author).into_iter().flat_map(|c| c.values().flatten()).map(|id| &self.records[id])
+        let ids = self.chains.get(author).into_iter().flat_map(|c| c.values().flatten());
+        let mut records: Vec<_> = ids.map(|id| &self.records[id]).collect();
+        records.sort_by_key(|r| age(r));
+        records.into_iter()
     }
 
-    /// Accounts that signed two records with the same number. The key may be
-    /// copied or stolen, or its owner may be dodging the rising cost.
+    /// Accounts that signed two records with the same number. Their owners
+    /// posted from two computers, or somebody copied the key.
     pub fn split_accounts(&self) -> HashSet<AccountId> {
         let split = |c: &BTreeMap<u64, Vec<RecordId>>| c.values().any(|ids| ids.len() > 1);
         self.chains.iter().filter(|(_, c)| split(c)).map(|(a, _)| *a).collect()
     }
 
-    /// When an account was first seen to have signed two records with the same
-    /// number, given when each record arrived.
-    pub fn split_at(&self, account: &AccountId, arrival: impl Fn(&Record) -> Time) -> Option<Time> {
-        let chain = self.chains.get(account)?;
-        let second = |ids: &Vec<RecordId>| {
-            let mut times: Vec<_> = ids.iter().map(|id| arrival(&self.records[id])).collect();
-            times.sort();
-            times.get(1).copied()
-        };
-        chain.values().filter(|ids| ids.len() > 1).filter_map(second).min()
+    /// When an account was seen to post more than it paid for, earliest first,
+    /// given when each record arrived. The cost only rises along one history,
+    /// so somebody could start many and pay the lowest price in each. Two are
+    /// fine, since people have two computers. Each pays for its own half.
+    pub fn underpaid_at(&self, account: &AccountId, arrival: impl Fn(&Record) -> Time) -> Vec<Time> {
+        let split = self.chains.get(account).is_some_and(|c| c.values().any(|ids| ids.len() > 1));
+        if !split {
+            return Vec::new();
+        }
+        let records: Vec<_> = self.by_author(account).collect();
+        let mut found = Vec::new();
+        let mut from = 0;
+        for (at, record) in records.iter().enumerate() {
+            let time = record.header.time;
+            while records[from].header.time.0 <= time.0 - DAY {
+                from += 1;
+            }
+            let Some(previous) = record.header.previous.and_then(|id| self.records.get(&id)) else { continue };
+            let paid = doublings(self.recent_count(previous, time));
+            if doublings((at - from).div_ceil(2) as u64) > paid {
+                found.push(arrival(record));
+            }
+        }
+        found.sort();
+        found
     }
 
     /// An account's newest block list, even if its earlier records are missing.
@@ -284,7 +304,7 @@ impl Community {
         self.by_author(publisher)
             .chain(waiting)
             .filter_map(|r| if let Body::Blocklist(b) = &r.body { Some((r, b)) } else { None })
-            .max_by_key(|(r, _)| (r.header.number, r.id))
+            .max_by_key(|(r, _)| age(r))
     }
 
     /// Each account's active references: the newest record per target, and at
@@ -309,7 +329,7 @@ impl Community {
     /// Topics by time, each with its replies by time. Replies whose topic has
     /// not arrived are left out until it does.
     pub fn threads(&self) -> Vec<Thread> {
-        let mut edits: HashMap<RecordId, (u64, RecordId, &str)> = HashMap::new();
+        let mut edits: HashMap<RecordId, (Age, &str)> = HashMap::new();
         let mut retracted = HashSet::new();
         let mut replies: HashMap<RecordId, Vec<&Arc<Record>>> = HashMap::new();
         let mut topics = Vec::new();
@@ -319,7 +339,7 @@ impl Community {
                 Body::Topic(_) => topics.push(record),
                 Body::Post(p) => replies.entry(p.topic).or_default().push(record),
                 Body::Edit(e) if own(&e.target) => {
-                    let edit = (record.header.number, record.id, e.text.as_str());
+                    let edit = (age(record), e.text.as_str());
                     let latest = edits.entry(e.target).or_insert(edit);
                     *latest = edit.max(*latest);
                 }
@@ -333,7 +353,7 @@ impl Community {
             let edit = edits.get(&record.id);
             Message {
                 record: record.clone(),
-                text: edit.map_or(original, |(_, _, text)| text).to_owned(),
+                text: edit.map_or(original, |(_, text)| text).to_owned(),
                 edited: edit.is_some(),
                 retracted: retracted.contains(&record.id),
             }
@@ -376,14 +396,24 @@ impl Community {
     }
 }
 
+/// Orders one account's records. Along one history the time never goes back.
+type Age = (Time, u64, RecordId);
+
+fn age(record: &Record) -> Age {
+    (record.header.time, record.header.number, record.id)
+}
+
 fn join_effort(genesis: &Genesis) -> u64 {
     genesis.join_minutes * 60 * EFFORT_PER_SECOND
 }
 
 /// Doubles after 20 records in 24 hours, then after every 10 more.
 fn post_effort(genesis: &Genesis, recent: u64) -> u64 {
-    let doublings = if recent < 20 { 0 } else { 1 + (recent - 20) / 10 };
-    (genesis.post_seconds * EFFORT_PER_SECOND).saturating_mul(1 << doublings.min(40))
+    (genesis.post_seconds * EFFORT_PER_SECOND).saturating_mul(1 << doublings(recent).min(40))
+}
+
+fn doublings(recent: u64) -> u64 {
+    if recent < 20 { 0 } else { 1 + (recent - 20) / 10 }
 }
 
 #[cfg(test)]

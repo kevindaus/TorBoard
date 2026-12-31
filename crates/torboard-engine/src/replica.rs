@@ -435,9 +435,9 @@ impl Replica {
     /// The part of an account's history that this peer passes on by now.
     ///
     /// A daily number applies to records that arrived while the account was
-    /// new, that arrived late, or that arrived after the account had signed two
-    /// histories. The rest follow at once, but never before an earlier record,
-    /// since nobody could check them without it.
+    /// new, that arrived late, or that arrived within a week after the account
+    /// posted more than it paid for. The rest follow at once, but never before
+    /// an earlier record, since nobody could check them without it.
     fn passed_on(&self, account: &AccountId, now: Time) -> Vec<&Arc<Record>> {
         let records: Vec<_> = self.community.by_author(account).collect();
         if Some(*account) == self.me {
@@ -445,7 +445,7 @@ impl Replica {
         }
         const WEEK: i64 = NEW_ACCOUNT_DAYS * DAY;
         let first = self.first_seen(account).unwrap_or(now);
-        let split = self.community.split_at(account, |r| self.arrival(r));
+        let underpaid = self.community.underpaid_at(account, |r| self.arrival(r));
         let per_day = self.community.genesis.new_account_posts_per_day as usize;
         let mut releases: Vec<i64> = Vec::new();
         let is_released = |record: &&Arc<Record>| {
@@ -453,7 +453,9 @@ impl Replica {
             // To a peer that has just joined, everyone looks new and all of
             // history looks late.
             let settled = self.seen.joined.is_some_and(|joined| arrival.0 - joined.0 >= WEEK);
-            let suspect = split.is_some_and(|split| arrival >= split) || settled && self.is_late(record, arrival);
+            let latest = underpaid.partition_point(|at| *at <= arrival).checked_sub(1).map(|n| underpaid[n]);
+            let cheats = latest.is_some_and(|at| arrival.0 - at.0 < WEEK);
+            let suspect = cheats || settled && self.is_late(record, arrival);
             let new = settled && arrival.0 - first.0 < WEEK;
             if !suspect && !new {
                 return true;
