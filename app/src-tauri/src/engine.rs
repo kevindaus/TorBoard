@@ -398,6 +398,8 @@ impl Engine {
                 self.change(|saved| saved.port = Some(port))?;
             }
             connect.only_device = device.clone();
+            // Dialled later, so that one that does not answer delays nothing.
+            let always_on = std::mem::take(&mut connect.peers);
             let sync_every = Timing::default().sync_every;
             let role = Role::Resident { port, public: vec![], sync_every, torrent_port: 0 };
             let Session { member, incoming } = Session::start(&home, Some(me), &connect, role).await?;
@@ -411,7 +413,7 @@ impl Engine {
             let mut running = tokio::spawn(member.clone().run(incoming));
             tokio::select! {
                 _ = &mut running => return Ok(()),
-                _ = async { tokio::join!(member.enter(None), self.stay_in_touch(&member)) } => {}
+                _ = async { tokio::join!(member.enter(None), self.stay_in_touch(&member, &always_on)) } => {}
                 () = self.connection_changed(&device, &index) => {}
             }
             tracing::info!("connecting in another way");
@@ -433,16 +435,21 @@ impl Engine {
     }
 
     /// Remembers who this computer was connected to in `peers.json`, and dials
-    /// them again whenever it is alone.
-    async fn stay_in_touch(&self, member: &Member) {
+    /// them again whenever it is alone. Stays connected to a computer that is
+    /// always on, if there is one, to find members and be found.
+    async fn stay_in_touch(&self, member: &Member, always_on: &[Address]) {
         let network = member.network();
         let path = self.folder.join("peers.json");
         let read = || fs::read(&path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok());
         let mut known: Vec<String> = read().unwrap_or_default();
         loop {
             let connections = network.connections().await;
+            let dial = |address: Address| async { _ = network.dial(address).await };
+            let is_here = |a: &Address| connections.iter().any(|c| a.to_string().ends_with(&c.peer.to_string()));
+            if !always_on.iter().any(is_here) {
+                futures::future::join_all(always_on.iter().cloned().map(dial)).await;
+            }
             if connections.is_empty() {
-                let dial = |address: Address| async { _ = network.dial(address).await };
                 futures::future::join_all(known.iter().filter_map(|a| a.parse().ok()).map(dial)).await;
             }
             let mut now: Vec<_> = connections.iter().filter(|c| !c.relayed).map(lasting).collect();
@@ -1288,10 +1295,13 @@ mod tests {
 
     /// Nothing in these tests goes beyond this computer.
     fn start(folder: &Path, store: impl Store + 'static) -> Arc<Engine> {
+        start_with(folder, store, Connect { dht: false, local: false, ..Default::default() })
+    }
+
+    fn start_with(folder: &Path, store: impl Store + 'static, connect: Connect) -> Arc<Engine> {
         let engine = Arc::new(Engine::new(place::Place::fixed(folder.into()), Box::new(store)));
         let running = engine.clone();
-        let alone = Connect { dht: false, local: false, ..Default::default() };
-        tokio::spawn(async move { running.run(alone).await });
+        tokio::spawn(async move { running.run(connect).await });
         engine
     }
 
@@ -1307,7 +1317,11 @@ mod tests {
     }
 
     async fn online(folder: &Path, nickname: &str) -> Arc<Engine> {
-        let engine = start(folder, Memory::default());
+        online_with(folder, nickname, Connect { dht: false, local: false, ..Default::default() }).await
+    }
+
+    async fn online_with(folder: &Path, nickname: &str, connect: Connect) -> Arc<Engine> {
+        let engine = start_with(folder, Memory::default(), connect);
         until(&engine, |v| v.state == State::SigningUp).await;
         engine.create_account(nickname, false).unwrap();
         engine.go_online().unwrap();
@@ -1732,6 +1746,48 @@ mod tests {
         let again = online(third.path(), "rin").await;
         until(&again, |v| v.connected == 1).await;
         assert_eq!(mara.view().await.connected, 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn strangers_meet_through_an_always_on_computer() {
+        let folders = [(); 3].map(|()| tempfile::tempdir().unwrap());
+        let port = free_port(None).unwrap();
+        let public: Address = format!("/ip4/127.0.0.1/udp/{port}/quic-v1").parse().unwrap();
+        let alone = Connect { dht: false, local: false, ..Default::default() };
+        let role = Role::Resident {
+            port,
+            public: vec![public.clone()],
+            sync_every: Duration::from_secs(600),
+            torrent_port: 0,
+        };
+        let home = Home::open(folders[2].path()).unwrap();
+        let Session { member, incoming } = Session::start(&home, None, &alone, role).await.unwrap();
+        tokio::spawn(member.clone().run(incoming));
+        let named =
+            member.network().addresses().await.into_iter().find(|a| a.to_string().contains(&public.to_string()));
+        // One that is gone holds nobody up.
+        let gone = "/ip4/127.0.0.1/udp/9/quic-v1/p2p/12D3KooWNPMmtB7thQSVUGwJTsJis2VP8tEQXkgPa9YxqciDk4HP".parse();
+        let peers: Vec<Address> = vec![gone.unwrap(), named.unwrap()];
+        let with = Connect { peers, ..alone };
+        let kevin = online_with(folders[0].path(), "kevin", with.clone()).await;
+        let mara = online_with(folders[1].path(), "mara", with).await;
+        until(&kevin, |v| v.connected >= 1).await;
+        until(&mara, |v| v.connected >= 1).await;
+        kevin.found_with("Linux", "", 0).await.unwrap();
+        let id = until(&kevin, |v| !v.communities.is_empty()).await.communities[0].id;
+        // The link names the community and nobody's address.
+        let link = CommunityLink { community: id, peers: vec![] }.to_string();
+        for attempt in 0.. {
+            match mara.join(&link).await {
+                Ok(_) => break,
+                Err(error) => assert!(attempt < 20, "{error:#}"),
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        assert_eq!(mara.view().await.communities[0].name, "Linux");
+        assert!(member.communities().is_empty(), "the one in the middle holds nothing of it");
+        kevin.stop().await;
+        mara.stop().await;
     }
 
     #[tokio::test(flavor = "multi_thread")]

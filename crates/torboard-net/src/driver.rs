@@ -35,9 +35,18 @@ const KAD: StreamProtocol = StreamProtocol::new("/torboard/kad/1");
 const MAX_RELAYS: usize = 2;
 /// Connections others may have open to this peer.
 const MAX_INCOMING: usize = 256;
-/// From here on, a new one takes the place of another. The difference leaves
-/// room for several that arrive before one has closed.
-const CROWDED: usize = 192;
+/// The same for a peer that introduces others, which many turn to.
+const MAX_INCOMING_PUBLIC: usize = 1024;
+/// From this many on, a new one takes the place of another. The difference
+/// leaves room for several that arrive before one has closed.
+fn crowded(public: bool) -> usize {
+    max_incoming(public) / 4 * 3
+}
+
+fn max_incoming(public: bool) -> usize {
+    if public { MAX_INCOMING_PUBLIC } else { MAX_INCOMING }
+}
+
 /// Connections one home may have open to this peer, or be opening.
 const MAX_FROM_ONE_HOME: usize = 16;
 /// Members of each community to stay connected to. With fewer, posts would
@@ -195,12 +204,13 @@ fn behaviour(
         max_circuit_duration: Duration::from_secs(10 * 60),
         // Most are only held for the seconds it takes to connect directly.
         max_circuits: 128,
+        max_reservations: MAX_INCOMING_PUBLIC,
         max_circuits_per_peer: 8,
         ..Default::default()
     };
     let limits = ConnectionLimits::default()
-        .with_max_pending_incoming(Some(MAX_INCOMING as u32))
-        .with_max_established_incoming(Some(MAX_INCOMING as u32))
+        .with_max_pending_incoming(Some(max_incoming(public) as u32))
+        .with_max_established_incoming(Some(max_incoming(public) as u32))
         .with_max_established_per_peer(Some(4));
     Ok(Behaviour {
         door: Door::new(MAX_FROM_ONE_HOME),
@@ -487,7 +497,7 @@ impl Driver {
     /// all others out. Closes the newest connection from wherever most come
     /// from, so members who have been here for long keep theirs.
     fn make_room(&mut self) {
-        if self.visitors.len() < CROWDED {
+        if self.visitors.len() < crowded(self.public) {
             return;
         }
         let places: Vec<_> = self.visitors.iter().map(|id| (*id, self.connections[id].ip)).collect();

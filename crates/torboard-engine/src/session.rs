@@ -31,6 +31,16 @@ impl Default for Connect {
     }
 }
 
+/// Computers that are always on and introduce members to each other, one
+/// address per line. They have no say in any community, and TorBoard works
+/// without them for members who can reach each other directly.
+const ALWAYS_ON: &str = include_str!("../always-on.txt");
+
+pub fn always_on() -> Vec<Address> {
+    let lines = ALWAYS_ON.lines().map(str::trim).filter(|line| !line.is_empty());
+    lines.map(|line| line.parse().expect("always-on.txt holds addresses")).collect()
+}
+
 pub enum Role {
     /// Online only for one command, under a throwaway network identity.
     Visitor,
@@ -106,5 +116,15 @@ impl Session {
             }
         }
         Ok(Self { member, incoming })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_always_on_computers_have_a_name_that_others_cannot_take() {
+        for address in super::always_on() {
+            assert!(address.to_string().contains("/p2p/"), "{address}");
+        }
     }
 }

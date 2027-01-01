@@ -17,4 +17,4 @@ pub mod sync;
 pub use link::CommunityLink;
 pub use member::Member;
 pub use replica::Replica;
-pub use session::{Connect, Role, Session};
+pub use session::{Connect, Role, Session, always_on};

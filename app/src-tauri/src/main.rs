@@ -27,7 +27,7 @@ use tauri_plugin_notification::NotificationExt;
 use torboard_core::work;
 use torboard_core::{AccountId, RecordId};
 use torboard_engine::{
-    Connect,
+    Connect, always_on,
     evidence::What,
     news::News,
     reading::{MainTopic, Person, Posts, Query, Whole},
@@ -523,7 +523,11 @@ fn main() {
             tauri::async_runtime::spawn(async move { watcher.watch_news(|news| tell(&handle, news)).await });
             match problem {
                 Some(problem) => engine.fail(problem),
-                None => _ = tauri::async_runtime::spawn(async move { engine.run(Connect::default()).await }),
+                None => {
+                    _ = tauri::async_runtime::spawn(async move {
+                        engine.run(Connect { peers: always_on(), ..Default::default() }).await
+                    })
+                }
             }
             if let Err(error) = add_icon(app) {
                 tracing::warn!(%error, "no icon near the clock");

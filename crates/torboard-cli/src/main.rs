@@ -9,7 +9,7 @@ use std::{
     io::Write,
     net::SocketAddr,
     path::PathBuf,
-    sync::atomic::AtomicBool,
+    sync::{Arc, atomic::AtomicBool},
     time::{Duration, Instant},
 };
 use torboard_core::{
@@ -17,9 +17,15 @@ use torboard_core::{
     discover::Limits,
     record::{BlockEntry, Blocklist, Edit, Genesis, MainTopic, Post, Reference, Retract, Topic},
 };
-use torboard_engine::{CommunityLink, Replica, Role, Session, replica::Settings, segment, session::my_id};
+use torboard_engine::{
+    CommunityLink, Member, Replica, Role, Session, always_on, release::Shelf, replica::Settings, segment,
+    session::my_id,
+};
 use torboard_net::Address;
 use torboard_store::Home;
+
+/// Between looks for installers to keep for others.
+const COLLECT_EVERY: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Parser)]
 #[command(name = "torboard", version, about = "A forum with no server. Prototype, not ready for real use.")]
@@ -547,6 +553,46 @@ impl Connect {
     }
 }
 
+/// The same keys as the app's.
+fn release_keys() -> Vec<String> {
+    let keys = include_str!("../../../app/src-tauri/update-keys.txt");
+    keys.lines().map(str::trim).filter(|key| !key.is_empty()).map(str::to_owned).collect()
+}
+
+/// Fetches the newest version of the app for every kind of computer from
+/// members who have it, so that others find it here at any hour.
+async fn collect_installers(member: Arc<Member>, shelf: Arc<Shelf>) {
+    loop {
+        tokio::time::sleep(COLLECT_EVERY).await;
+        let Some(release) = shelf.newest() else { continue };
+        let here = shelf.packages();
+        for platform in release.packages.keys().filter(|p| !here.contains(p)) {
+            let Ok(installer) = member.fetch_installer(&release, platform).await else { continue };
+            match tokio::task::block_in_place(|| shelf.keep(&release, platform, &installer)) {
+                Ok(()) => tracing::info!(version = %release.version, platform, "keeps an installer for others"),
+                Err(error) => tracing::warn!(%error, platform, "could not keep an installer"),
+            }
+        }
+    }
+}
+
+/// Computers that are always on know each other, so that members who turned to
+/// different ones still meet.
+async fn stay_with_the_others(member: Arc<Member>) {
+    let network = member.network();
+    loop {
+        let connected: Vec<_> = network.connections().await.iter().map(|c| c.peer.to_string()).collect();
+        let me = network.me().to_string();
+        for address in always_on() {
+            let name = address.to_string();
+            if !name.ends_with(&me) && !connected.iter().any(|peer| name.ends_with(peer)) {
+                _ = network.dial(address).await;
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(60)).await;
+    }
+}
+
 async fn run(home: &Home, connect: &Connect, role: Role) -> Result<()> {
     let announce = match &role {
         Role::Resident { port, public, .. } if !public.is_empty() && *port != 0 => Some(*port),
@@ -555,6 +601,12 @@ async fn run(home: &Home, connect: &Connect, role: Role) -> Result<()> {
     let Session { member, incoming } = Session::start(home, my_id(home)?, &connect.options(), role).await?;
     if let Some(port) = member.torrents().and_then(|t| t.port()) {
         println!("sharing history over BitTorrent on port {port}");
+    }
+    let shelf = Arc::new(Shelf::open(home.path().join("updates"), release_keys()));
+    member.pass_on_releases(shelf.clone());
+    if announce.is_some() {
+        tokio::spawn(collect_installers(member.clone(), shelf));
+        tokio::spawn(stay_with_the_others(member.clone()));
     }
     tokio::time::sleep(Duration::from_millis(300)).await;
     for address in member.network().addresses().await {
